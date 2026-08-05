@@ -387,8 +387,90 @@ namespace hint
             private:
                 TableLong table[TABLE_LEN];
             };
+            template <int LOG_MAX>
+            class FFTTableRev
+            {
+                static constexpr size_t OMEGA_LEN = size_t(1) << (LOG_MAX - 1);
+                static constexpr size_t TABLE_LEN = OMEGA_LEN * 2;
+
+            public:
+                FFTTableRev()
+                {
+                    auto p1 = reinterpret_cast<C64 *>(table1);
+                    p1[0] = 1;
+                    p1[1] = C64(0, -1);
+                    for (size_t begin = 2; begin < OMEGA_LEN; begin *= 2)
+                    {
+                        p1[begin] = getOmega<F64>(begin * 4, 1, 1);
+                        for (size_t i = 1; i < begin; i++)
+                        {
+                            p1[begin + i] = p1[begin] * p1[i];
+                        }
+                    }
+                    auto p3 = reinterpret_cast<C64 *>(table3);
+                    for (size_t i = 0; i < OMEGA_LEN / 2; i++)
+                    {
+                        p3[i] = p1[i] * p1[i * 2];
+                    }
+                }
+
+                C64X4 get1(size_t i) const
+                {
+                    C64X4 omega;
+                    omega.load1(&table1[i * 2], &table1[i * 2 + 1]);
+                    return omega;
+                }
+                C64X4 get3(size_t i) const
+                {
+                    C64X4 omega;
+                    omega.load1(&table3[i * 2], &table3[i * 2 + 1]);
+                    return omega;
+                }
+                C64 get(size_t i) const
+                {
+                    return C64(table1[i * 2], table1[i * 2 + 1]);
+                }
+
+            private:
+                alignas(64) F64 table1[TABLE_LEN];
+                alignas(64) F64 table3[TABLE_LEN / 2];
+            };
             struct FFT
             {
+
+                // c1 = c1 * (i)
+                // trans2(c0, c1)
+                template <typename Float>
+                static void trans2MulI(Float &r0, Float &i0, Float &r1, Float &i1)
+                {
+                    // (r1,i1) * (i) = (-i1,r1)
+                    // outr0 = r0 - i1
+                    // outi0 = i0 + r1
+                    // outr1 = r0 + i1
+                    // outi1 = i0 - r1
+                    auto temp = r1;
+                    r1 = r0 + i1;
+                    r0 = r0 - i1;
+                    i1 = i0 - temp;
+                    i0 = i0 + temp;
+                }
+
+                // c1 = c1 * (-i)
+                // trans2(c0, c1)
+                template <typename Float>
+                static void trans2MulNegI(Float &r0, Float &i0, Float &r1, Float &i1)
+                {
+                    // (r1,i1) * (-i) = (i1,-r1)
+                    // outr0 = r0 + i1
+                    // outi0 = i0 - r1
+                    // outr1 = r0 - i1
+                    // outi1 = i0 + r1
+                    auto temp = r1;
+                    r1 = r0 - i1;
+                    r0 = r0 + i1;
+                    i1 = i0 + temp;
+                    i0 = i0 - temp;
+                }
                 template <typename Float>
                 static void dif4(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
                 {
@@ -410,22 +492,16 @@ namespace hint
                     transform2(i0, i2);
                     transform2(r1, r3);
                     transform2(i1, i3);
-
-                    transform2(r2, i3);
-                    transform2(i2, r3, r3, i2);
-                    std::swap(i3, r3);
+                    trans2MulNegI(r2, i2, r3, i3);
                 }
                 template <typename Float>
                 static void iditSplit(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
                 {
                     transform2(r2, r3);
                     transform2(i2, i3);
-
                     transform2(r0, r2);
                     transform2(i0, i2);
-                    transform2(r1, i3, i3, r1);
-                    transform2(i1, r3);
-                    std::swap(i3, r3);
+                    trans2MulI(r1, i1, r3, i3);
                 }
             };
             struct FFTAVX : public FFT
@@ -444,6 +520,7 @@ namespace hint
                 static TableMulti3 multi_table_3;
                 static TableMulti1 multi_table_1;
                 static TableSqrt sqrt_table_1;
+                static const FFTTableRev<LOG_SHORT> rev_table;
                 static constexpr const Float64 *it8 = &table_8[0], *it16_1 = &table_16_1[0], *it16_3 = &table_16_3[0], *it32_1 = &table_32_1[0], *it32_3 = &table_32_3[0];
                 static void dif4x4(F64X4 &r0, F64X4 &i0, F64X4 &r1, F64X4 &i1, F64X4 &r2, F64X4 &i2, F64X4 &r3, F64X4 &i3)
                 {
@@ -731,6 +808,7 @@ namespace hint
             FFTAVX::TableMulti3 FFTAVX::multi_table_3(3);
             FFTAVX::TableMulti1 FFTAVX::multi_table_1(1);
             FFTAVX::TableSqrt FFTAVX::sqrt_table_1(1);
+            const FFTTableRev<FFTAVX::LOG_SHORT> FFTAVX::rev_table;
             constexpr uint32_t bitrev32(uint32_t n)
             {
                 constexpr uint32_t mask55 = 0x55555555;

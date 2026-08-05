@@ -295,7 +295,7 @@ void perf_iter()
     auto t1 = std::chrono::steady_clock::now();
     for (int i = 0; i < 1000000; i++)
     {
-        hint::transform::fft::FFTAVX::difRecLong<true>(arr, len);
+        hint::transform::fft::FFTAVX::difIter(arr, len);
     }
     auto t2 = std::chrono::steady_clock::now();
     std::cout << "Cost time: " << std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count() << "us\n";
@@ -303,13 +303,19 @@ void perf_iter()
 
 void test_table()
 {
-    hint::transform::fft::BinRevTableC64X4HP<32, 2> table1;
-    hint::transform::fft::BinRevTableC64X4HP<32, 1> table2;
+    using namespace hint::transform::fft;
+    BinRevTableC64X4HP<32, 2> table1;
+    BinRevTableC64X4HP<32, 1> table2;
     for (int i = 0; i < 32; i++)
     {
         auto t1 = table1.iterate(), t2 = table2.iterate();
-        t1.mul(t1).print();
-        t2.print();
+        t1.print();
+        // t2.print();
+    }
+    FFTTableRev<10> table3;
+    for (int i = 0; i < 32; i++)
+    {
+        std::cout << table3.get(i) << "\n";
     }
 }
 
