@@ -330,170 +330,165 @@ namespace hint_simd
     constexpr Float64X4::F64 Float64X4::HSQRT2;
     constexpr Float64X4::F64 Float64X4::NHSQRT2;
 
-    struct Complex64X4
+struct Complex64X4
+{
+    using C64X4 = Complex64X4;
+    using F64X4 = Float64X4;
+    using F64 = double;
+    Complex64X4() = default;
+    Complex64X4(F64X4 real, F64X4 imag) : real(real), imag(imag) {}
+    Complex64X4(const F64 *p) : real(p), imag(p + 4) {}
+    Complex64X4(const F64 *p_real, const F64 *p_imag) : real(p_real), imag(p_imag) {}
+    C64X4 operator+(const C64X4 &other) const
     {
-        using C64X4 = Complex64X4;
-        using F64X4 = Float64X4;
-        using F64 = double;
-        Complex64X4() = default;
-        Complex64X4(F64X4 real, F64X4 imag) : real(real), imag(imag) {}
-        Complex64X4(const F64 *p) : real(p), imag(p + 4) {}
-        Complex64X4(const F64 *p_real, const F64 *p_imag) : real(p_real), imag(p_imag) {}
-        C64X4 operator+(const C64X4 &other) const
-        {
-            return C64X4(real + other.real, imag + other.imag);
-        }
-        C64X4 operator-(const C64X4 &other) const
-        {
-            return C64X4(real - other.real, imag - other.imag);
-        }
-        C64X4 operator*(const F64X4 &other) const
-        {
-            return C64X4(real * other, imag * other);
-        }
-        C64X4 mul(const C64X4 &other) const
-        {
-            const F64X4 ii = imag * other.imag;
-            const F64X4 ri = real * other.imag;
-            const F64X4 r = F64X4::fmsub(real, other.real, ii);
-            const F64X4 i = F64X4::fmadd(imag, other.real, ri);
-            return C64X4(r, i);
-        }
-        C64X4 mulConj(const C64X4 &other) const
-        {
-            const F64X4 ii = imag * other.imag;
-            const F64X4 ri = real * other.imag;
-            const F64X4 r = F64X4::fmadd(real, other.real, ii);
-            const F64X4 i = F64X4::fmsub(imag, other.real, ri);
-            return C64X4(r, i);
-        }
-
-        C64X4 reverse() const
-        {
-            return C64X4(real.reverse(), imag.reverse());
-        }
-        // exp{i*theta*k},k in {0,1,2,3}
-        static C64X4 omegaSeq0To3(F64 theta, F64 begin = 0)
-        {
-            F64 real_arr[4] = {cos(begin), cos(theta + begin), cos(2 * theta + begin), cos(3 * theta + begin)};
-            F64 imag_arr[4] = {sin(begin), sin(theta + begin), sin(2 * theta + begin), sin(3 * theta + begin)};
-            return C64X4(F64X4(real_arr), F64X4(imag_arr));
-        }
-
-        template <typename T>
-        void load(const T *p, std::false_type)
-        {
-            this->load(p);
-        }
-        // From RIRI permutation
-        template <typename T>
-        void load(const T *p, std::true_type)
-        {
-            this->load(p);
-            *this = this->toRRIIPermu();
-        }
-        template <typename T>
-        void load(const T *p)
-        {
-            real.load(reinterpret_cast<const F64 *>(p));
-            imag.load(reinterpret_cast<const F64 *>(p) + 4);
-        }
-        template <typename T>
-        void loadu(const T *p)
-        {
-            real.loadu(reinterpret_cast<const F64 *>(p));
-            imag.loadu(reinterpret_cast<const F64 *>(p) + 4);
-        }
-        void load1(const F64 *real_p, const F64 *imag_p)
-        {
-            real.load1(real_p);
-            imag.load1(imag_p);
-        }
-        void set1(F64 real_in, F64 imag_in)
-        {
-            real = F64X4(real_in);
-            imag = F64X4(imag_in);
-        }
-
-        template <typename T>
-        void store(T *p, std::false_type) const
-        {
-            this->store(p);
-        }
-        // To RIRI permutation
-        template <typename T>
-        void store(T *p, std::true_type) const
-        {
-            this->toRIRIPermu().store(p);
-        }
-        template <typename T>
-        void store(T *p) const
-        {
-            real.store(reinterpret_cast<F64 *>(p));
-            imag.store(reinterpret_cast<F64 *>(p) + 4);
-        }
-        template <typename T>
-        void storeu(T *p) const
-        {
-            real.storeu(reinterpret_cast<F64 *>(p));
-            imag.storeu(reinterpret_cast<F64 *>(p) + 4);
-        }
-        C64X4 square() const
-        {
-            const F64X4 ii = imag * imag;
-            const F64X4 ri = real * imag;
-            const F64X4 r = F64X4::fmsub(real, real, ii);
-            const F64X4 i = ri + ri;
-            return C64X4(r, i);
-        }
-        C64X4 cube() const
-        {
-            const F64X4 rr = real * real;
-            const F64X4 ii = imag * imag;
-            const F64X4 rr3 = rr + rr + rr;
-            const F64X4 ii3 = ii + ii + ii;
-            const F64X4 r = real * (rr - ii3);
-            const F64X4 i = imag * (rr3 - ii);
-            return C64X4(r, i);
-        }
-        C64X4 toRIRIPermu() const
-        {
-            C64X4 res = *this;
-            transpose64_2X4(res.real, res.imag);
-            return res;
-        }
-        C64X4 toRRIIPermu() const
-        {
-            C64X4 res = *this;
-            transpose64_4X2(res.real, res.imag);
-            return res;
-        }
-        void print() const
-        {
-            alignas(32) F64 real_arr[4]{}, imag_arr[4]{};
-            real.storeu(real_arr);
-            imag.storeu(imag_arr);
-            std::cout << "[(" << real_arr[0] << ", " << imag_arr[0] << "), ("
-                      << real_arr[1] << ", " << imag_arr[1] << "), ("
-                      << real_arr[2] << ", " << imag_arr[2] << "), ("
-                      << real_arr[3] << ", " << imag_arr[3] << ")]" << std::endl;
-        }
-
-        C64X4 transToI64(std::false_type) const
-        {
-            return *this;
-        }
-        C64X4 transToI64(std::true_type) const
-        {
-            constexpr int64_t F1_2 = 4602678819172646912; // magic::bit_cast<int64_t>(0.5);
-            auto F1_2X4 = F64X4(_mm256_castsi256_pd(_mm256_set1_epi64x(F1_2)));
-            auto real_i64 = (real + F1_2X4).toI64X4();
-            auto imag_i64 = (imag + F1_2X4).toI64X4();
-            return C64X4(_mm256_castsi256_pd(real_i64), _mm256_castsi256_pd(imag_i64));
-        }
-
-        F64X4 real, imag;
-    };
+        return C64X4(real + other.real, imag + other.imag);
+    }
+    C64X4 operator-(const C64X4 &other) const
+    {
+        return C64X4(real - other.real, imag - other.imag);
+    }
+    C64X4 operator*(const F64X4 &other) const
+    {
+        return C64X4(real * other, imag * other);
+    }
+    C64X4 mul(const C64X4 &other) const
+    {
+        const F64X4 ii = imag * other.imag;
+        const F64X4 ri = real * other.imag;
+        const F64X4 r = F64X4::fmsub(real, other.real, ii);
+        const F64X4 i = F64X4::fmadd(imag, other.real, ri);
+        return C64X4(r, i);
+    }
+    C64X4 mulConj(const C64X4 &other) const
+    {
+        const F64X4 ii = imag * other.imag;
+        const F64X4 ri = real * other.imag;
+        const F64X4 r = F64X4::fmadd(real, other.real, ii);
+        const F64X4 i = F64X4::fmsub(imag, other.real, ri);
+        return C64X4(r, i);
+    }
+    C64X4 reverse() const
+    {
+        return C64X4(real.reverse(), imag.reverse());
+    }
+    // exp{i*theta*k},k in {0,1,2,3}
+    static C64X4 omegaSeq0To3(F64 theta, F64 begin = 0)
+    {
+        F64 real_arr[4] = {cos(begin), cos(theta + begin), cos(2 * theta + begin), cos(3 * theta + begin)};
+        F64 imag_arr[4] = {sin(begin), sin(theta + begin), sin(2 * theta + begin), sin(3 * theta + begin)};
+        return C64X4(F64X4(real_arr), F64X4(imag_arr));
+    }
+    template <typename T>
+    void load(const T *p, std::false_type)
+    {
+        this->load(p);
+    }
+    // From RIRI permutation
+    template <typename T>
+    void load(const T *p, std::true_type)
+    {
+        this->load(p);
+        *this = this->toRRIIPermu();
+    }
+    template <typename T>
+    void load(const T *p)
+    {
+        real.load(reinterpret_cast<const F64 *>(p));
+        imag.load(reinterpret_cast<const F64 *>(p) + 4);
+    }
+    template <typename T>
+    void loadu(const T *p)
+    {
+        real.loadu(reinterpret_cast<const F64 *>(p));
+        imag.loadu(reinterpret_cast<const F64 *>(p) + 4);
+    }
+    void load1(const F64 *real_p, const F64 *imag_p)
+    {
+        real.load1(real_p);
+        imag.load1(imag_p);
+    }
+    void set1(F64 real_in, F64 imag_in)
+    {
+        real = F64X4(real_in);
+        imag = F64X4(imag_in);
+    }
+    template <typename T>
+    void store(T *p, std::false_type) const
+    {
+        this->store(p);
+    }
+    // To RIRI permutation
+    template <typename T>
+    void store(T *p, std::true_type) const
+    {
+        this->toRIRIPermu().store(p);
+    }
+    template <typename T>
+    void store(T *p) const
+    {
+        real.store(reinterpret_cast<F64 *>(p));
+        imag.store(reinterpret_cast<F64 *>(p) + 4);
+    }
+    template <typename T>
+    void storeu(T *p) const
+    {
+        real.storeu(reinterpret_cast<F64 *>(p));
+        imag.storeu(reinterpret_cast<F64 *>(p) + 4);
+    }
+    C64X4 square() const
+    {
+        const F64X4 ii = imag * imag;
+        const F64X4 ri = real * imag;
+        const F64X4 r = F64X4::fmsub(real, real, ii);
+        const F64X4 i = ri + ri;
+        return C64X4(r, i);
+    }
+    C64X4 cube() const
+    {
+        const F64X4 rr = real * real;
+        const F64X4 ii = imag * imag;
+        const F64X4 rr3 = rr + rr + rr;
+        const F64X4 ii3 = ii + ii + ii;
+        const F64X4 r = real * (rr - ii3);
+        const F64X4 i = imag * (rr3 - ii);
+        return C64X4(r, i);
+    }
+    C64X4 toRIRIPermu() const
+    {
+        C64X4 res = *this;
+        transpose64_2X4(res.real, res.imag);
+        return res;
+    }
+    C64X4 toRRIIPermu() const
+    {
+        C64X4 res = *this;
+        transpose64_4X2(res.real, res.imag);
+        return res;
+    }
+    void print() const
+    {
+        alignas(32) F64 real_arr[4]{}, imag_arr[4]{};
+        real.storeu(real_arr);
+        imag.storeu(imag_arr);
+        std::cout << "[(" << real_arr[0] << ", " << imag_arr[0] << "), ("
+                  << real_arr[1] << ", " << imag_arr[1] << "), ("
+                  << real_arr[2] << ", " << imag_arr[2] << "), ("
+                  << real_arr[3] << ", " << imag_arr[3] << ")]" << std::endl;
+    }
+    C64X4 transToI64(std::false_type) const
+    {
+        return *this;
+    }
+    C64X4 transToI64(std::true_type) const
+    {
+        constexpr int64_t F1_2 = 4602678819172646912; // magic::bit_cast<int64_t>(0.5);
+        auto F1_2X4 = F64X4(_mm256_castsi256_pd(_mm256_set1_epi64x(F1_2)));
+        auto real_i64 = (real + F1_2X4).toI64X4();
+        auto imag_i64 = (imag + F1_2X4).toI64X4();
+        return C64X4(_mm256_castsi256_pd(real_i64), _mm256_castsi256_pd(imag_i64));
+    }
+    F64X4 real, imag;
+};
 #else
 #pragma message("AVX is not supported")
 #endif

@@ -301,7 +301,7 @@ void perf_iter()
     std::cout << "Cost time: " << std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count() << "us\n";
 }
 
-void test_table()
+void test_rev_table()
 {
     using namespace hint::transform::fft;
     BinRevTableC64X4HP<32, 2> table1;
@@ -319,10 +319,107 @@ void test_table()
     }
 }
 
+using namespace hint;
+template <typename Float>
+void initOmega1(Float *table, size_t fft_len, size_t table_len, int factor, int stride)
+{
+    assert(table_len % stride == 0);
+    const Float theta = -HINT_2PI * factor / fft_len;
+    for (size_t begin = 0, index = 0; begin < table_len * 2; begin += stride * 2)
+    {
+        for (size_t j = 0; j < stride; j++, index++)
+        {
+            table[begin + j] = hint::cos_poly(theta * index);
+            table[begin + j + stride] = hint::sin_poly(theta * index);
+        }
+    }
+}
+
+template <typename Float, int LOG_BEGIN, int LOG_END, int DIV>
+class TableFixMulti1
+{
+    static_assert(LOG_END >= LOG_BEGIN, "LOG_END must NOT be smaller than LOG_BEGIN");
+    static_assert(is_2pow(DIV), "DIV must be 2^k");
+    static constexpr size_t END_LEN = (size_t(1) << LOG_END) / DIV, BEGIN_LEN = (size_t(1) << LOG_BEGIN) / DIV, TABLE_CPX_LEN = END_LEN * 2 - BEGIN_LEN;
+    alignas(64) Float table[TABLE_CPX_LEN * 2]{};
+
+public:
+    constexpr TableFixMulti1() = default;
+    TableFixMulti1(size_t factor, size_t stride = 4)
+    {
+        init(factor, stride);
+    }
+    void init(size_t factor, size_t stride)
+    {
+        static_assert(std::is_same<Float, Float64>::value, "Float type must be double");
+        assert(((size_t(1) << LOG_BEGIN) / DIV) % stride == 0);
+        for (int log_len = LOG_BEGIN; log_len <= LOG_END; log_len++)
+        {
+            size_t len = size_t(1) << log_len, cpx_len = len / DIV;
+            auto it = getBeginLog(log_len);
+            initOmega1(it, len, cpx_len, factor, stride);
+        }
+    }
+    constexpr const Float *getBeginLog(int log_rank) const
+    {
+        return getBegin(size_t(1) << log_rank);
+    }
+    constexpr Float *getBeginLog(int log_rank)
+    {
+        return getBegin(size_t(1) << log_rank);
+    }
+    constexpr const Float *getBegin(size_t rank) const
+    {
+        return &table[rank * 2 / DIV - BEGIN_LEN * 2];
+    }
+    constexpr Float *getBegin(size_t rank)
+    {
+        return &table[rank * 2 / DIV - BEGIN_LEN * 2];
+    }
+};
+
+void test_sqrt_table()
+{
+    using namespace hint::transform::fft;
+    constexpr int LOG_BEGIN = 10, LOG_END = 14;
+    static TableSqrtC64X4<LOG_BEGIN, LOG_END, 8, 4> table1(1);
+    for (int log = LOG_BEGIN; log <= LOG_END; log++)
+    {
+        auto it1 = table1.getBeginLog(log);
+        // for (int i = 0; i < 2; i++)
+        // {
+        //     std::cout << it1.high[i] << '\n';
+        // }
+        for(int i = 0; i < 2; i++)
+        {
+            it1[i].print();
+            std::cout << "\n";
+        }
+    }
+}
+
+void test_multi_table()
+{
+    constexpr int LOG_BEGIN = 2, LOG_END = 5;
+    TableFixMulti1<double, LOG_BEGIN, LOG_END, 4> table1;
+    table1.init(1, 1);
+    for (int log = LOG_BEGIN; log <= LOG_END; log++)
+    {
+        auto it = (hint::Complex64 *)table1.getBeginLog(log);
+        for (int i = 0; i < (1 << log) / 4; i++)
+        {
+            std::cout << it[i] << " ";
+        }
+        std::cout << "\n";
+    }
+}
+
 int main()
 {
     // mul(); // 计算大数乘法
     perf_conv(); // 卷积性能测试
     // perf_iter(); // 迭代法性能测试
-    // test_table(); // 测试逆序表
+    // test_rev_table(); // 测试逆序表
+    // test_sqrt_table(); // 测试平方表
+    // test_multi_table(); // 测试乘法表
 }

@@ -13,10 +13,12 @@ namespace hint
 {
     using Float32 = float;
     using Float64 = double;
+    using FloatLong = long double;
     using Complex32 = std::complex<Float32>;
     using Complex64 = std::complex<Float64>;
 
-    constexpr Float64 HINT_PI = 3.141592653589793238462643;
+    constexpr FloatLong HINT_PIL = 3.141592653589793238462643383279L;
+    constexpr Float64 HINT_PI = HINT_PIL;
     constexpr Float64 HINT_2PI = HINT_PI * 2;
     constexpr Float64 COS_PI_8 = 0.707106781186547524400844;
 
@@ -158,6 +160,33 @@ namespace hint
         return uint32_t(n) + (n >> 32);
     }
 
+    constexpr long double sin_poly(long double x)
+    {
+        if (x < 0)
+        {
+            return -sin_poly(-x);
+        }
+        if (x > HINT_PIL)
+        {
+            return -sin_poly(x - HINT_PIL);
+        }
+        if (x > HINT_PIL / 2)
+        {
+            return sin_poly(HINT_PIL - x);
+        }
+        const long double xl = x, x2 = xl * xl, x4 = x2 * x2, x6 = x4 * x2, x8 = x4 * x4, x10 = x6 * x4, x12 = x6 * x6, x14 = x8 * x6, x16 = x8 * x8, x18 = x10 * x8, x20 = x10 * x10;
+        return xl * (1.0L - x2 / 6.0L + x4 / 120.0L - x6 / 5040.0L + x8 / 362880.0L - x10 / 39916800.0L + x12 / 6227020800.0L - x14 / 1307674368000.0L + x16 / 355687428096000.0L - x18 / 121645100408832000.0L + x20 / 51090942171709440000.0L);
+    }
+
+    constexpr long double cos_poly(long double x)
+    {
+        if (x < 0)
+        {
+            x = -x;
+        }
+        return sin_poly(HINT_PIL / 2.0 - x);
+    }
+
     template <typename T>
     void fill_zero(T *begin, T *end)
     {
@@ -195,24 +224,34 @@ namespace hint
                 T theta = -HINT_2PI * index / n;
                 return std::polar<T>(1, theta * factor);
             }
+            template <typename Float>
+            constexpr void initOmega(Float *table, size_t fft_len, size_t table_len, int factor, int stride)
+            {
+                assert(table_len % stride == 0);
+                const Float theta = -HINT_2PI * factor / fft_len;
+                for (size_t begin = 0, index = 0; begin < table_len * 2; begin += stride * 2)
+                {
+                    for (size_t j = 0; j < stride; j++, index++)
+                    {
+                        table[begin + j] = cos_poly(theta * index);
+                        table[begin + j + stride] = sin_poly(theta * index);
+                    }
+                }
+            }
             template <typename Float, size_t OMEGA_LEN>
             class TableFix
             {
-                alignas(64) Float table[OMEGA_LEN * 2];
+                alignas(64) Float table[OMEGA_LEN * 2]{};
 
             public:
-                TableFix(size_t theta_divider, size_t factor, size_t stride)
+                constexpr TableFix() = default;
+                constexpr TableFix(size_t fft_len, size_t factor, size_t stride)
                 {
-                    const Float theta = -HINT_2PI * factor / theta_divider;
-                    assert(OMEGA_LEN % stride == 0);
-                    for (size_t begin = 0, index = 0; begin < OMEGA_LEN * 2; begin += stride * 2)
-                    {
-                        for (size_t j = 0; j < stride; j++, index++)
-                        {
-                            table[begin + j] = std::cos(theta * index);
-                            table[begin + j + stride] = std::sin(theta * index);
-                        }
-                    }
+                    init(fft_len, factor, stride);
+                }
+                constexpr void init(size_t fft_len, size_t factor, size_t stride)
+                {
+                    initOmega(table, fft_len, OMEGA_LEN, factor, stride);
                 }
                 constexpr const Float &operator[](size_t index) const
                 {
@@ -242,39 +281,26 @@ namespace hint
             template <typename Float, int LOG_BEGIN, int LOG_END, int DIV>
             class TableFixMulti
             {
-                static_assert(LOG_END >= LOG_BEGIN);
-                static_assert(is_2pow(DIV));
-                static constexpr size_t TABLE_CPX_LEN = (size_t(1) << (LOG_END + 1)) / DIV;
+                static_assert(LOG_END >= LOG_BEGIN, "LOG_END must NOT be smaller than LOG_BEGIN");
+                static_assert(is_2pow(DIV), "DIV must be 2^k");
+                static constexpr size_t END_LEN = (size_t(1) << LOG_END) / DIV, BEGIN_LEN = (size_t(1) << LOG_BEGIN) / DIV, TABLE_CPX_LEN = END_LEN * 2 - BEGIN_LEN;
                 alignas(64) Float table[TABLE_CPX_LEN * 2]{};
 
             public:
-                TableFixMulti(size_t factor, size_t stride = 4)
+                constexpr TableFixMulti() = default;
+                constexpr TableFixMulti(size_t factor, size_t stride = 4)
                 {
-                    assert(((size_t(1) << LOG_BEGIN) / DIV) % stride == 0);
-                    initBottomUp(factor, stride);
+                    init(factor, stride);
                 }
-                void initBottomUp(size_t factor, size_t stride)
+                constexpr void init(size_t factor, size_t stride)
                 {
-                    static_assert(std::is_same<Float, Float64>::value);
-                    assert(stride == 4);
-                    size_t len = size_t(1) << LOG_BEGIN, cpx_len = len / DIV;
-                    auto it = getBeginLog(LOG_BEGIN);
-                    initOmegaX4(it, len, cpx_len, factor);
-                    for (int log_len = LOG_BEGIN + 1; log_len <= LOG_END; log_len++)
+                    static_assert(std::is_same<Float, Float64>::value, "Float type must be double");
+                    assert(((size_t(1) << LOG_BEGIN) / DIV) % stride == 0);
+                    for (int log_len = LOG_BEGIN; log_len <= LOG_END; log_len++)
                     {
-                        len = size_t(1) << log_len, cpx_len = len / DIV;
-                        Float theta = -HINT_2PI * factor / len;
-                        auto it = getBeginLog(log_len), it_last = getBeginLog(log_len - 1);
-                        C64X4 unit(std::cos(theta), std::sin(theta));
-                        for (auto end = it + cpx_len * 2; it < end; it += 16, it_last += 8)
-                        {
-                            C64X4 omega0, omega1;
-                            omega0.load(it_last);
-                            omega1 = omega0.mul(unit);
-                            transpose64_2X4(omega0.real, omega1.real);
-                            transpose64_2X4(omega0.imag, omega1.imag);
-                            omega0.store(it), omega1.store(it + 8);
-                        }
+                        size_t len = size_t(1) << log_len, cpx_len = len / DIV;
+                        auto it = getBeginLog(log_len);
+                        initOmega(it, len, cpx_len, factor, stride);
                     }
                 }
                 constexpr const Float *getBeginLog(int log_rank) const
@@ -287,110 +313,66 @@ namespace hint
                 }
                 constexpr const Float *getBegin(size_t rank) const
                 {
-                    return &table[rank * 2 / DIV];
+                    return &table[rank * 2 / DIV - BEGIN_LEN * 2];
                 }
                 constexpr Float *getBegin(size_t rank)
                 {
-                    return &table[rank * 2 / DIV];
+                    return &table[rank * 2 / DIV - BEGIN_LEN * 2];
                 }
             };
-            template <int CACHE_LOG_LEN>
-            class FFTSqrtTableC64X4
+
+            template <int LOW_LOG_LEN>
+            struct HighLowPtrC64XX4
             {
-            public:
-                using F64 = double;
-                using C64 = std::complex<double>;
-                using C64X4 = hint_simd::Complex64X4;
-                static constexpr size_t CACHE_LEN = size_t(1) << CACHE_LOG_LEN;
-                static constexpr size_t MASK = CACHE_LEN - 1;
-                static constexpr size_t C4_COUNT = sizeof(C64X4) / sizeof(C64);
-                ~FFTSqrtTableC64X4()
-                {
-                    if (high)
-                    {
-                        delete[] high;
-                    }
-                }
-                FFTSqrtTableC64X4() {}
-                FFTSqrtTableC64X4(size_t fft_len, int len_div, int factor)
-                {
-                    init(fft_len, len_div, factor);
-                }
-                void init(size_t fft_len, int len_div, int factor)
-                {
-                    size_t table_len = fft_len / len_div;
-                    size_t low_len = CACHE_LEN * C4_COUNT, high_len = table_len / low_len;
-                    assert(is_2pow(fft_len));
-                    assert(table_len >= low_len);
-                    if (high != nullptr)
-                    {
-                        delete[] high;
-                    }
-                    high = new C64[high_len];
-                    auto p = reinterpret_cast<F64 *>(&low[0]);
-                    initOmegaX4(p, fft_len, low_len, factor);
-                    const F64 theta = -HINT_2PI * factor / fft_len;
-                    high[0] = C64(1, 0);
-                    for (size_t begin = 1; begin < high_len; begin *= 2)
-                    {
-                        C64 unit = std::polar<F64>(1.0, theta * begin * low_len);
-                        for (size_t i = 0; i < begin; i++)
-                        {
-                            high[i + begin] = high[i] * unit;
-                        }
-                    }
-                }
+                static constexpr int CX4_LOG_LEN = LOW_LOG_LEN - 2;
+                static constexpr size_t LOW_LEN = size_t(1) << CX4_LOG_LEN, MASK = LOW_LEN - 1;
+                const C64X4 *low;
+                const C64 *high;
+
                 C64X4 operator[](size_t i) const
                 {
                     C64X4 hi;
-                    auto p = reinterpret_cast<const F64 *>(&high[i >> CACHE_LOG_LEN]);
+                    auto p = reinterpret_cast<const F64 *>(&high[i >> CX4_LOG_LEN]);
                     hi.load1(p, p + 1);
                     return low[i & MASK].mul(hi);
                 }
-
-            private:
-                alignas(64) C64X4 low[CACHE_LEN];
-                C64 *high = nullptr;
             };
 
-            template <int DIV, int LOG_BEGIN, int LOG_MAX, int CACHE_LOG_LEN>
-            class FFTTableSqrt
+            template <int LOG_BEGIN, int LOG_END, int LOG_LOW_BYTE, int DIV>
+            class TableSqrtC64X4
             {
-                using TableLong = FFTSqrtTableC64X4<CACHE_LOG_LEN>;
-                static constexpr size_t SHORT_LEN = size_t(1) << LOG_BEGIN;
-                static constexpr size_t TABLE_LEN = LOG_MAX - LOG_BEGIN + 1;
+            public:
+                static constexpr int LOG_LOW_LEN = LOG_LOW_BYTE - 4; // C64 len
+                static constexpr size_t BEGIN_RANK = size_t(1) << LOG_BEGIN, BEGIN_LEN = BEGIN_RANK / DIV;
+                static constexpr size_t TABLE_COUNT = LOG_END - LOG_BEGIN + 1;
+                static_assert(LOG_BEGIN <= LOG_END, "LOG_BEGIN <= LOG_END");
+                static_assert(LOG_BEGIN >= LOG_LOW_LEN, "LOG_BEGIN >= LOG_LOW_LEN");
+                using TableLow = TableFix<Float64, size_t(1) << LOG_LOW_LEN>;
+                using TableHigh = TableFixMulti<Float64, LOG_BEGIN - LOG_LOW_LEN, LOG_END - LOG_LOW_LEN, DIV>;
+                using Ptr = HighLowPtrC64XX4<LOG_LOW_LEN>;
+
+                TableLow table_low[TABLE_COUNT]{};
+                TableHigh table_high;
 
             public:
-                FFTTableSqrt(int factor)
+                constexpr TableSqrtC64X4(int factor)
                 {
-                    for (int i = 0; i < TABLE_LEN; i++)
+                    for (int i = 0; i < TABLE_COUNT; i++)
                     {
-                        size_t fft_len = SHORT_LEN << i;
-                        table[i].init(fft_len, DIV, factor);
+                        table_low[i].init(size_t(1) << (LOG_BEGIN + i), factor, 4);
                     }
+                    table_high.init(factor, 1);
                 }
-                const TableLong &operator[](int log_len) const
+                constexpr Ptr getBeginLog(int log_rank) const
                 {
-                    log_len -= LOG_BEGIN;
-                    assert(log_len >= 0);
-                    assert(log_len < TABLE_LEN);
-                    return table[log_len];
+                    return Ptr{reinterpret_cast<const C64X4 *>(&table_low[log_rank - LOG_BEGIN][0]),
+                               reinterpret_cast<const C64 *>(table_high.getBeginLog(log_rank - LOG_LOW_LEN))};
                 }
-                TableLong &operator[](int log_len)
-                {
-                    log_len -= LOG_BEGIN;
-                    assert(log_len >= 0);
-                    assert(log_len < TABLE_LEN);
-                    return table[log_len];
-                }
-
-            private:
-                TableLong table[TABLE_LEN];
             };
-            template <int LOG_MAX>
+            template <int LOG_END>
             class FFTTableRev
             {
-                static constexpr size_t OMEGA_LEN = size_t(1) << (LOG_MAX - 1);
+                static constexpr size_t OMEGA_LEN = size_t(1) << (LOG_END - 1);
                 static constexpr size_t TABLE_LEN = OMEGA_LEN * 2;
 
             public:
@@ -506,20 +488,20 @@ namespace hint
             };
             struct FFTAVX : public FFT
             {
-                static constexpr int LOG_SHORT = 12, LOG_MID = 16, LOG_MAX = 28, LOG_CACHE = 8;
+                static constexpr int LOG_SHORT = 12, LOG_MID = 16, LOG_MAX = 23, LOG_CACHE = 8;
                 static constexpr size_t SHORT_LEN = size_t(1) << LOG_SHORT, MID_LEN = size_t(1) << LOG_MID, MAX_LEN = size_t(1) << LOG_MAX;
                 using TableFix4 = const TableFix<Float64, 4>;
                 using TableFix8 = const TableFix<Float64, 8>;
                 using TableMulti1 = const TableFixMulti<Float64, 6, LOG_MID, 4>;
                 using TableMulti2 = const TableFixMulti<Float64, 6, LOG_SHORT + 1, 4>;
                 using TableMulti3 = const TableFixMulti<Float64, 6, LOG_SHORT, 4>;
-                using TableSqrt = const FFTTableSqrt<4, LOG_MID + 1, LOG_MAX, LOG_CACHE>;
-                static TableFix4 table_8, table_16_1, table_16_3;
-                static TableFix8 table_32_1, table_32_3;
-                static TableMulti2 multi_table_2;
-                static TableMulti3 multi_table_3;
-                static TableMulti1 multi_table_1;
-                static TableSqrt sqrt_table_1;
+                using TableSqrt = const TableSqrtC64X4<LOG_MID + 1, LOG_MAX, 13, 4>;
+                static constexpr TableFix4 table_8{8, 1, 4}, table_16_1{16, 1, 4}, table_16_3{16, 3, 4};
+                static constexpr TableFix8 table_32_1{32, 1, 4}, table_32_3{32, 3, 4};
+                static constexpr TableMulti2 multi_table_2{2, 4};
+                static constexpr TableMulti3 multi_table_3{3, 4};
+                static constexpr TableMulti1 multi_table_1{1, 4};
+                static constexpr TableSqrt sqrt_table_1{1};
                 static const FFTTableRev<LOG_SHORT> rev_table;
                 static constexpr const Float64 *it8 = &table_8[0], *it16_1 = &table_16_1[0], *it16_3 = &table_16_3[0], *it32_1 = &table_32_1[0], *it32_3 = &table_32_3[0];
                 static void dif4x4(F64X4 &r0, F64X4 &i0, F64X4 &r1, F64X4 &i1, F64X4 &r2, F64X4 &i2, F64X4 &r3, F64X4 &i3)
@@ -777,7 +759,7 @@ namespace hint
                         return;
                     }
                     using FromRIRI = std::integral_constant<bool, FROM_RIRI_PERM>;
-                    const auto &table1 = sqrt_table_1[hint_log2(fft_len)];
+                    const auto table1 = sqrt_table_1.getBeginLog(hint_log2(fft_len));
                     const size_t stride = float_len / 4;
                     difLayer(difRecLong, in_out, stride, table1);
                 }
@@ -793,7 +775,7 @@ namespace hint
                     using ToRIRI = std::integral_constant<bool, TO_RIRI_PERM>;
                     using ToI64 = std::integral_constant<bool, TO_INT64>;
                     const size_t stride = float_len / 4;
-                    const auto &table1 = sqrt_table_1[hint_log2(fft_len)];
+                    const auto table1 = sqrt_table_1.getBeginLog(hint_log2(fft_len));
                     iditLayer(iditRecLong, in_out, stride, table1);
                 }
             };
@@ -802,12 +784,12 @@ namespace hint
 
             constexpr int FFTAVX::LOG_SHORT, FFTAVX::LOG_MID, FFTAVX::LOG_MAX, FFTAVX::LOG_CACHE;
             constexpr size_t FFTAVX::SHORT_LEN, FFTAVX::MID_LEN, FFTAVX::MAX_LEN;
-            FFTAVX::TableFix4 FFTAVX::table_8(8, 1, 4), FFTAVX::table_16_1(16, 1, 4), FFTAVX::table_16_3(16, 3, 4);
-            FFTAVX::TableFix8 FFTAVX::table_32_1(32, 1, 4), FFTAVX::table_32_3(32, 3, 4);
-            FFTAVX::TableMulti2 FFTAVX::multi_table_2(2);
-            FFTAVX::TableMulti3 FFTAVX::multi_table_3(3);
-            FFTAVX::TableMulti1 FFTAVX::multi_table_1(1);
-            FFTAVX::TableSqrt FFTAVX::sqrt_table_1(1);
+            constexpr FFTAVX::TableFix4 FFTAVX::table_8, FFTAVX::table_16_1, FFTAVX::table_16_3;
+            constexpr FFTAVX::TableFix8 FFTAVX::table_32_1, FFTAVX::table_32_3;
+            constexpr FFTAVX::TableMulti2 FFTAVX::multi_table_2;
+            constexpr FFTAVX::TableMulti3 FFTAVX::multi_table_3;
+            constexpr FFTAVX::TableMulti1 FFTAVX::multi_table_1;
+            constexpr FFTAVX::TableSqrt FFTAVX::sqrt_table_1;
             const FFTTableRev<FFTAVX::LOG_SHORT> FFTAVX::rev_table;
             constexpr uint32_t bitrev32(uint32_t n)
             {
@@ -896,7 +878,7 @@ namespace hint
                 int log_max_iter, log_fft_len;
             };
             template <int MAX_LOG_LEN, int DIV>
-            const typename BinRevTableC64X4HP<MAX_LOG_LEN, DIV>::Unit BinRevTableC64X4HP<MAX_LOG_LEN, DIV>::unit_table;
+            alignas(64) const typename BinRevTableC64X4HP<MAX_LOG_LEN, DIV>::Unit BinRevTableC64X4HP<MAX_LOG_LEN, DIV>::unit_table;
 
             template <size_t RI_DIFF = 1, typename FloatTy>
             inline void dot_rfft(FloatTy *inout0, FloatTy *inout1, const FloatTy *in0, const FloatTy *in1,
@@ -984,8 +966,8 @@ namespace hint
             {
                 constexpr size_t MAX_LEN = 32;
                 constexpr int LOG_LEN = hint_log2(MAX_LEN);
-                static_assert(is_2pow(RI_DIFF));
-                static_assert(RI_DIFF <= 8);
+                static_assert(is_2pow(RI_DIFF), "RI_DIFF must be 2^N");
+                static_assert(RI_DIFF <= 8, "RI_DIFF must <= 8");
                 assert(is_2pow(float_len));
                 assert(float_len <= MAX_LEN);
                 if (float_len < 2)
