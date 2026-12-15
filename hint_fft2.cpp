@@ -187,7 +187,7 @@ namespace hint
         using F2 = Float2;
         Float2() = default;
         constexpr Float2(Float x0, Float x1) : x0(x0), x1(x1) {}
-
+        constexpr Float2(Float x) : x0(x), x1(x) {}
         constexpr F2 &operator+=(const F2 &rhs)
         {
             x0 += rhs.x0;
@@ -274,6 +274,10 @@ namespace hint
             F2 i = real * rhs.imag + imag * rhs.real;
             return *this = C2(r, i);
         }
+        constexpr C2 &operator*=(const F2 &rhs)
+        {
+            return *this = C2(real * rhs, imag * rhs);
+        }
         friend constexpr C2 operator+(const C2 &lhs, const C2 &rhs)
         {
             return C2(lhs.real + rhs.real, lhs.imag + rhs.imag);
@@ -359,6 +363,39 @@ namespace hint
                 Float theta = -HINT_2PI * index / n;
                 return std::polar<Float>(1, theta * factor);
             }
+            // c1 = c1 * (i)
+            // trans2(c0, c1)
+            template <typename Float>
+            inline void trans2MulI(Float &r0, Float &i0, Float &r1, Float &i1)
+            {
+                // (r1,i1) * (i) = (-i1,r1)
+                // outr0 = r0 - i1
+                // outi0 = i0 + r1
+                // outr1 = r0 + i1
+                // outi1 = i0 - r1
+                auto temp = r1;
+                r1 = r0 + i1;
+                r0 = r0 - i1;
+                i1 = i0 - temp;
+                i0 = i0 + temp;
+            }
+
+            // c1 = c1 * (-i)
+            // trans2(c0, c1)
+            template <typename Float>
+            inline void trans2MulNegI(Float &r0, Float &i0, Float &r1, Float &i1)
+            {
+                // (r1,i1) * (-i) = (i1,-r1)
+                // outr0 = r0 + i1
+                // outi0 = i0 - r1
+                // outr1 = r0 - i1
+                // outi1 = i0 + r1
+                auto temp = r1;
+                r1 = r0 - i1;
+                r0 = r0 + i1;
+                i1 = i0 + temp;
+                i0 = i0 - temp;
+            }
             template <typename Float>
             inline void difSplit(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
             {
@@ -366,23 +403,83 @@ namespace hint
                 transform2(i0, i2);
                 transform2(r1, r3);
                 transform2(i1, i3);
-
-                transform2(r2, i3);
-                transform2(i2, r3, r3, i2);
-                std::swap(i3, r3);
+                trans2MulNegI(r2, i2, r3, i3);
             }
             template <typename Float>
             inline void iditSplit(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
             {
                 transform2(r2, r3);
                 transform2(i2, i3);
-
                 transform2(r0, r2);
                 transform2(i0, i2);
-                transform2(r1, i3, i3, r1);
-                transform2(i1, r3);
-                std::swap(i3, r3);
+                trans2MulI(r1, i1, r3, i3);
             }
+            template <typename Float>
+            inline void dif4(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
+            {
+                difSplit(r0, i0, r1, i1, r2, i2, r3, i3);
+                transform2(r0, r1);
+                transform2(i0, i1);
+            }
+            template <typename Float>
+            inline void idit4(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
+            {
+                transform2(r0, r1);
+                transform2(i0, i1);
+                iditSplit(r0, i0, r1, i1, r2, i2, r3, i3);
+            }
+            // 不需要计算c3
+            template <typename Float>
+            inline void difSplitTrunc3(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
+            {
+                transform2(r0, r2);
+                transform2(i0, i2);
+                transform2(r1, r3);
+                transform2(i1, i3);
+
+                r2 += i3;
+                i2 -= r3;
+            }
+            // 不需要计算c0,c1
+            template <typename Float>
+            inline void difSplitTrunc01(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
+            {
+                r2 = r0 - r2;
+                i2 = i0 - i2;
+                r3 = r1 - r3;
+                i3 = i1 - i3;
+                trans2MulNegI(r2, i2, r3, i3);
+            }
+            // 不需要计算c0,c1,c2
+            template <typename Float>
+            inline void difSplitTrunc012(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
+            {
+                Float dr2 = r0 - r2, di2 = i0 - i2;
+                Float dr3 = r1 - r3, di3 = i1 - i3;
+                r3 = dr2 - di3;
+                i3 = di2 + dr3;
+            }
+            // 不需要计算c2,c3
+            template <typename Float>
+            inline void difSplitTrunc23(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
+            {
+                transform2(r0, r2);
+                transform2(i0, i2);
+                transform2(r1, r3);
+                transform2(i1, i3);
+            }
+
+            template <typename Float>
+            inline void iditSplitTrunc3(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
+            {
+                transform2(r2, r3);
+                transform2(i2, i3);
+                transform2(r0, r2);
+                transform2(i0, i2);
+                r1 += i3;
+                i1 -= r3;
+            }
+
             template <typename Float, int DIV>
             struct FFTTable
             {
@@ -452,7 +549,15 @@ namespace hint
                     table1.expand(float_len / 2);
                     table3.expand(float_len / 2);
                 }
-                template <bool RIRI_IN>
+                const C2 *getTable1(size_t rank) const
+                {
+                    return reinterpret_cast<const C2 *>(table1.getBegin(rank));
+                }
+                const C2 *getTable3(size_t rank) const
+                {
+                    return reinterpret_cast<const C2 *>(table3.getBegin(rank));
+                }
+                template <bool RIRI_IN = false>
                 void dif(Float inout[], size_t float_len)
                 {
                     if (float_len <= 8)
@@ -462,9 +567,8 @@ namespace hint
                     }
                     expand(float_len);
                     size_t stride = float_len / 16;
+                    auto tp1 = this->getTable1(float_len / 2), tp3 = this->getTable3(float_len / 2);
                     auto it0 = reinterpret_cast<C2 *>(inout), it1 = it0 + stride, it2 = it1 + stride, it3 = it2 + stride;
-                    auto tp1 = reinterpret_cast<const C2 *>(table1.getBegin(float_len / 2));
-                    auto tp3 = reinterpret_cast<const C2 *>(table3.getBegin(float_len / 2));
                     for (auto end = it1; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
                     {
                         C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
@@ -476,11 +580,11 @@ namespace hint
                         it0[0] = c0, it1[0] = c1, it2[0] = c2.mul(tp1[0]), it3[0] = c3.mul(tp3[0]);
                     }
                     stride *= 4;
-                    dif_stack(inout, stride * 2);
-                    dif_stack(inout + stride * 2, stride);
-                    dif_stack(inout + stride * 3, stride);
+                    dif(inout, stride * 2);
+                    dif(inout + stride * 2, stride);
+                    dif(inout + stride * 3, stride);
                 }
-                template <bool RIRI_OUT>
+                template <bool RIRI_OUT = false>
                 void idit(Float inout[], size_t float_len)
                 {
                     if (float_len <= 8)
@@ -490,13 +594,12 @@ namespace hint
                     }
                     expand(float_len);
                     size_t stride = float_len / 4;
-                    idit_stack(inout, stride * 2);
-                    idit_stack(inout + stride * 2, stride);
-                    idit_stack(inout + stride * 3, stride);
+                    idit(inout, stride * 2);
+                    idit(inout + stride * 2, stride);
+                    idit(inout + stride * 3, stride);
                     stride /= 4;
+                    auto tp1 = this->getTable1(float_len / 2), tp3 = this->getTable3(float_len / 2);
                     auto it0 = reinterpret_cast<C2 *>(inout), it1 = it0 + stride, it2 = it1 + stride, it3 = it2 + stride;
-                    auto tp1 = reinterpret_cast<const C2 *>(table1.getBegin(float_len / 2));
-                    auto tp3 = reinterpret_cast<const C2 *>(table3.getBegin(float_len / 2));
                     for (auto end = it1; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
                     {
                         C2 c0 = it0[0], c1 = it1[0], c2 = it2[0].mulConj(tp1[0]), c3 = it3[0].mulConj(tp3[0]);
@@ -508,112 +611,510 @@ namespace hint
                         it0[0] = c0, it1[0] = c1, it2[0] = c2, it3[0] = c3;
                     }
                 }
-
-                void dif_stack(Float inout[], size_t float_len)
+                void difTruncate(Float inout[], size_t float_len, size_t valid_len)
                 {
-                    struct Task
+                    assert(valid_len <= float_len);
+                    if (float_len <= 8 || float_len == valid_len)
                     {
-                        Float *inout;
-                        size_t len;
-                    };
-
-                    hint::StaticStack<Task, 64> stack;
-                    // 初始任务
-                    stack.push({inout, float_len});
-
-                    while (!stack.empty())
+                        dif(inout, float_len);
+                        return;
+                    }
+                    expand(float_len);
+                    size_t stride = float_len / 16;
+                    auto it0 = reinterpret_cast<C2 *>(inout), it1 = it0 + stride, it2 = it1 + stride, it3 = it2 + stride;
+                    auto tp1 = this->getTable1(float_len / 2), tp3 = this->getTable3(float_len / 2);
+                    stride = float_len / 4;
+                    if (valid_len > stride * 3)
                     {
-                        Task cur = stack.top();
-                        stack.pop();
-                        if (cur.len <= 8)
-                        {
-                            difSmall<false>(cur.inout, cur.len);
-                            continue;
-                        }
-                        expand(cur.len);
-                        size_t stride = cur.len / 16;
-                        auto it0 = reinterpret_cast<C2 *>(inout), it1 = it0 + stride, it2 = it1 + stride, it3 = it2 + stride;
-                        auto tp1 = reinterpret_cast<const C2 *>(table1.getBegin(cur.len / 2));
-                        auto tp3 = reinterpret_cast<const C2 *>(table3.getBegin(cur.len / 2));
                         for (auto end = it1; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
                         {
                             C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
                             difSplit(c0.real, c0.imag, c1.real, c1.imag, c2.real, c2.imag, c3.real, c3.imag);
                             it0[0] = c0, it1[0] = c1, it2[0] = c2.mul(tp1[0]), it3[0] = c3.mul(tp3[0]);
                         }
-                        // 3. 将子任务压入栈中
-                        // 原始逻辑：dif<false>(..., stride*2), dif<false>(..., stride), dif<false>(..., stride)
-                        // 为了保持和递归一样的执行顺序，建议反向压栈
-                        size_t stride = cur.len / 4;
-                        stack.push({cur.inout + stride * 3, stride}); // 对应 dif<false>(inout + stride * 3, stride)
-                        stack.push({cur.inout + stride * 2, stride}); // 对应 dif<false>(inout + stride * 2, stride)
-                        stack.push({cur.inout, stride * 2});          // 对应 dif<false>(inout, stride * 2)
+                        dif(inout, stride * 2);
+                        dif(inout + stride * 2, stride);
+                        difTruncate(inout + stride * 3, stride, valid_len - stride * 3);
+                    }
+                    else if (valid_len > stride * 2)
+                    {
+                        for (auto end = it1; it0 < end; it0++, it1++, it2++, it3++, tp1++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
+                            difSplitTrunc3(c0.real, c0.imag, c1.real, c1.imag, c2.real, c2.imag, c3.real, c3.imag);
+                            it0[0] = c0, it1[0] = c1, it2[0] = c2.mul(tp1[0]);
+                        }
+                        dif(inout, stride * 2);
+                        difTruncate(inout + stride * 2, stride, valid_len - stride * 2);
+                    }
+                    else
+                    {
+                        for (auto end = it1; it0 < end; it0++, it1++, it2++, it3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
+                            difSplitTrunc23(c0.real, c0.imag, c1.real, c1.imag, c2.real, c2.imag, c3.real, c3.imag);
+                            it0[0] = c0, it1[0] = c1;
+                        }
+                        difTruncate(inout, stride * 2, valid_len);
                     }
                 }
-
-                void idit_stack(Float inout[], size_t float_len)
+                // 保留尾部valid_len长度的频域数据
+                void difTruncateTail(Float inout[], size_t float_len, size_t valid_len)
                 {
-                    struct Task
+                    assert(valid_len <= float_len);
+                    if (float_len <= 8 || float_len == valid_len)
                     {
-                        Float *inout;
-                        size_t len;
-                        bool visited; // 关键：标记是否已经处理完子任务
-                    };
-
-                    hint::StaticStack<Task, 64> stack;
-                    stack.push({inout, float_len, false});
-
-                    while (!stack.empty())
+                        dif(inout, float_len);
+                        return;
+                    }
+                    expand(float_len);
+                    size_t stride = float_len / 16;
+                    auto it0 = reinterpret_cast<C2 *>(inout), it1 = it0 + stride, it2 = it1 + stride, it3 = it2 + stride;
+                    auto tp1 = this->getTable1(float_len / 2), tp3 = this->getTable3(float_len / 2);
+                    stride = float_len / 4;
+                    if (valid_len > stride * 2)
                     {
-                        Task cur = stack.top();
-                        stack.pop();
-
-                        if (cur.len <= 8)
+                        for (auto end = it1; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
                         {
-                            iditSmall<false>(cur.inout, cur.len);
-                            continue;
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
+                            difSplit(c0.real, c0.imag, c1.real, c1.imag, c2.real, c2.imag, c3.real, c3.imag);
+                            it0[0] = c0, it1[0] = c1, it2[0] = c2.mul(tp1[0]), it3[0] = c3.mul(tp3[0]);
                         }
-
-                        if (!cur.visited)
+                        difTruncateTail(inout, stride * 2, valid_len - stride * 2);
+                        dif(inout + stride * 2, stride);
+                        dif(inout + stride * 3, stride);
+                    }
+                    else if (valid_len > stride)
+                    {
+                        for (auto end = it1; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
                         {
-                            // --- 模拟递归下行 ---
-                            // 将当前任务重新入栈，并标记为已访问（待合并）
-                            stack.push({cur.inout, cur.len, true});
-
-                            size_t stride = cur.len / 4;
-                            // 注意入栈顺序：由于栈是后进先出，为了保持原代码递归顺序 (1,2,3)
-                            // 我们需要反向入栈 (3, 2, 1)
-                            stack.push({cur.inout + stride * 3, stride, false});
-                            stack.push({cur.inout + stride * 2, stride, false});
-                            stack.push({cur.inout, stride * 2, false});
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
+                            difSplitTrunc01(c0.real, c0.imag, c1.real, c1.imag, c2.real, c2.imag, c3.real, c3.imag);
+                            it2[0] = c2.mul(tp1[0]), it3[0] = c3.mul(tp3[0]);
                         }
-                        else
+                        difTruncateTail(inout + stride * 2, stride, valid_len - stride);
+                        dif(inout + stride * 3, stride);
+                    }
+                    else
+                    {
+                        for (auto end = it1; it0 < end; it0++, it1++, it2++, it3++, tp3++)
                         {
-                            // --- 模拟递归上行（蝶形运算逻辑） ---
-                            expand(cur.len);
-                            size_t stride = cur.len / 16;
-                            auto it0 = reinterpret_cast<C2 *>(inout), it1 = it0 + stride, it2 = it1 + stride, it3 = it2 + stride;
-                            auto tp1 = reinterpret_cast<const C2 *>(table1.getBegin(cur.len / 2));
-                            auto tp3 = reinterpret_cast<const C2 *>(table3.getBegin(cur.len / 2));
-                            for (auto end = it1; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
+                            difSplitTrunc012(c0.real, c0.imag, c1.real, c1.imag, c2.real, c2.imag, c3.real, c3.imag);
+                            it3[0] = c3.mul(tp3[0]);
+                        }
+                        difTruncateTail(inout + stride * 3, stride, valid_len);
+                    }
+                }
+                // 已知频域长度为valid_len，时域[valid_len, float_len)部分已知，进行逆变换，求[0, valid_len)部分的时域
+                void iditTruncate(Float inout[], size_t float_len, size_t valid_len)
+                {
+                    assert(valid_len <= float_len);
+                    assert(valid_len % 4 == 0);
+                    if (valid_len == 0)
+                    {
+                        return;
+                    }
+                    if (float_len == valid_len)
+                    {
+                        idit(inout, float_len);
+                        return;
+                    }
+                    if (float_len == 8) // valid_len == 4 基例
+                    {
+                        transform2(inout[0], inout[1]);
+                        transform2(inout[2], inout[3]);
+                        auto inout_v = reinterpret_cast<C2 *>(inout);
+                        inout_v[0] = inout_v[0] + inout_v[0] - inout_v[1];
+                        return;
+                    }
+                    expand(float_len);
+                    const size_t stride_f = float_len / 4, stride_v = stride_f / 4;
+                    auto tp1 = this->getTable1(float_len / 2), tp3 = this->getTable3(float_len / 2);
+                    auto inout_v = reinterpret_cast<C2 *>(inout);
+                    // 上一层
+                    // x0,x1,x2,x3
+                    // 当前层
+                    // y0 = x0 + (x2conj(w1) + x3conj(w3))
+                    // y1 = x1 + (x2conj(w2) - x3conj(w1))j
+                    // y2 = x0 - (x2conj(w1) + x3conj(w3))
+                    // y3 = x1 - (x2conj(w2) - x3conj(w1))j
+                    constexpr F2 HALF = F2(0.5), QUARTER = F2(0.25);
+                    if (valid_len > stride_f * 3)
+                    {
+                        idit(inout, stride_f * 2);
+                        idit(inout + stride_f * 2, stride_f);
+                        const size_t shift = valid_len - stride_f * 3;
+                        auto it0 = reinterpret_cast<C2 *>(inout + shift), it1 = it0 + stride_v, it2 = it1 + stride_v, it3 = it2 + stride_v;
+                        tp1 += shift / 4, tp3 += shift / 4;
+                        // 此时it0, it1, it2的上一层数据已知，it3的当前层数据已知
+                        for (auto end = inout_v + stride_v; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0].mulConj(tp1[0]), c3 = it3[0];
+                            c3 = c1 - c3, it1[0] = c1 + c3;
+                            c3 = C2(c2.real - c3.imag, c2.imag + c3.real), c2 = c2 + c3;
+                            it0[0] = c0 + c2, it2[0] = c0 - c2, it3[0] = c3.mul(tp3[0]);
+                        }
+                        iditTruncate(inout + stride_f * 3, stride_f, shift);
+                        it0 -= stride_v, it1 -= stride_v, it2 -= stride_v, it3 -= stride_v, tp1 -= stride_v, tp3 -= stride_v;
+                        for (auto end = it0 + shift / 4; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0].mulConj(tp1[0]), c3 = it3[0].mulConj(tp3[0]);
+                            iditSplit(c0.real, c0.imag, c1.real, c1.imag, c2.real, c2.imag, c3.real, c3.imag);
+                            it0[0] = c0, it1[0] = c1, it2[0] = c2, it3[0] = c3;
+                        }
+                    }
+                    else if (valid_len > stride_f * 2)
+                    {
+                        idit(inout, stride_f * 2);
+                        const size_t shift = valid_len - stride_f * 2;
+                        auto it0 = reinterpret_cast<C2 *>(inout + shift), it1 = it0 + stride_v, it2 = it1 + stride_v, it3 = it2 + stride_v;
+                        tp1 += shift / 4, tp3 += shift / 4;
+                        // 此时it0, it1的上一层数据已知，it2，it3的当前层数据已知
+                        for (auto end = inout_v + stride_v; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
+                            c2 = c0 - c2, c3 = c1 - c3;
+                            it0[0] = c0 + c2, it1[0] = c1 + c3;
+                            c2 = C2(c2.real + c3.imag, c2.imag - c3.real);
+                            it2[0] = c2.mul(tp1[0]) * HALF;
+                        }
+                        iditTruncate(inout + stride_f * 2, stride_f, shift);
+                        it0 -= stride_v, it1 -= stride_v, it2 -= stride_v, it3 -= stride_v, tp1 -= stride_v, tp3 -= stride_v;
+                        // 此时it0, it1, it2的上一层数据已知，it3的当前层数据已知
+                        for (auto end = it0 + shift / 4; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0].mulConj(tp1[0]), c3 = it3[0];
+                            c3 = c1 - c3, it1[0] = c1 + c3;
+                            c3 = C2(c2.real - c3.imag, c2.imag + c3.real), c2 = c2 + c3;
+                            it0[0] = c0 + c2, it2[0] = c0 - c2;
+                        }
+                    }
+                    else if (valid_len > stride_f)
+                    {
+                        const size_t shift = valid_len - stride_f;
+                        auto it0 = reinterpret_cast<C2 *>(inout + shift), it1 = it0 + stride_v, it2 = it1 + stride_v, it3 = it2 + stride_v;
+                        tp1 += shift / 4, tp3 += shift / 4;
+                        // 此时it0的上一层数据已知，it1，it2，it3的当前层数据已知
+                        for (auto end = inout_v + stride_v; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c1 = it1[0], c3 = it3[0];
+                            it1[0] = (c1 + c3) * HALF;
+                        }
+                        iditTruncate(inout, stride_f * 2, valid_len);
+                        it0 -= stride_v, it1 -= stride_v, it2 -= stride_v, it3 -= stride_v, tp1 -= stride_v, tp3 -= stride_v;
+                        // 此时it0, it1的上一层数据已知，it2，it3的当前层数据已知
+                        for (auto end = it0 + shift / 4; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
+                            it0[0] = c0 + c0 - c2, it1[0] = c1 + c1 - c3;
+                        }
+                        // 补全 it0 在 [shift / 4, stride_v) 上的恢复
+                        for (auto end = inout_v + stride_v; it0 < end; it0++, it2++)
+                        {
+                            C2 c0 = it0[0], c2 = it2[0];
+                            it0[0] = c0 + c0 - c2;
+                        }
+                    }
+                    else
+                    {
+                        const size_t shift = valid_len;
+                        auto it0 = reinterpret_cast<C2 *>(inout + shift), it1 = it0 + stride_v, it2 = it1 + stride_v, it3 = it2 + stride_v;
+                        tp1 += shift / 4, tp3 += shift / 4;
+                        // 此时上一层数据未知，it0，it1，it2，it3的当前层数据已知，此处用基4算法
+                        for (auto end = inout_v + stride_v; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
+                            c0 = c0 + c2, c1 = c1 + c3, c0 = c0 + c1;
+                            it0[0] = c0 * QUARTER;
+                        }
+                        iditTruncate(inout, stride_f, shift);
+                        it0 -= stride_v, it1 -= stride_v, it2 -= stride_v, it3 -= stride_v, tp1 -= stride_v, tp3 -= stride_v;
+                        // 此时it0的上一层数据已知，it1，it2，it3的当前层数据已知
+                        for (auto end = it0 + shift / 4; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
+                            c0 = c0 + c0, c0 = c0 + c0;
+                            c1 = c1 + c3;
+                            it0[0] = c0 - c2 - c1;
+                        }
+                    }
+                }
+                // 给定输入有效长度 <= valid_len（[valid_len, float_len) 默认为 0，不读取该区间），
+                // 输出长度为 valid_len 的频域信号，fft 阶数为 float_len / 2
+                template <bool RIRI_IN = false>
+                void difTruncateTop(Float inout[], size_t float_len, size_t valid_len)
+                {
+                    assert(valid_len <= float_len);
+                    assert(valid_len > float_len / 2);
+                    assert(valid_len % 4 == 0);
+                    if (float_len <= 8 || float_len == valid_len)
+                    {
+                        dif<RIRI_IN>(inout, float_len);
+                        return;
+                    }
+                    expand(float_len);
+                    const size_t stride_f = float_len / 4, stride_v = stride_f / 4;
+                    auto inout_v = reinterpret_cast<C2 *>(inout);
+                    auto it0 = inout_v, it1 = it0 + stride_v, it2 = it1 + stride_v, it3 = it2 + stride_v;
+                    auto tp1 = this->getTable1(float_len / 2), tp3 = this->getTable3(float_len / 2);
+
+                    if (valid_len > stride_f * 3)
+                    {
+                        const size_t shift = valid_len - stride_f * 3;
+                        // [0, shift/4): c0, c1, c2, c3 均非零
+                        for (auto end = inout_v + shift / 4; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
+                            if (RIRI_IN)
                             {
-                                C2 c0 = it0[0], c1 = it1[0], c2 = it2[0].mulConj(tp1[0]), c3 = it3[0].mulConj(tp3[0]);
-                                iditSplit(c0.real, c0.imag, c1.real, c1.imag, c2.real, c2.imag, c3.real, c3.imag);
-                                it0[0] = c0, it1[0] = c1, it2[0] = c2, it3[0] = c3;
+                                c0.permute(), c1.permute(), c2.permute(), c3.permute();
                             }
+                            difSplit(c0.real, c0.imag, c1.real, c1.imag, c2.real, c2.imag, c3.real, c3.imag);
+                            it0[0] = c0, it1[0] = c1, it2[0] = c2.mul(tp1[0]), it3[0] = c3.mul(tp3[0]);
+                        }
+                        // [shift/4, stride_v): c3 == 0，跳过 it3 读取与 transform2(c1, c3)
+                        for (auto end = inout_v + stride_v; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0];
+                            if (RIRI_IN)
+                            {
+                                c0.permute(), c1.permute(), c2.permute();
+                                it1[0] = c1;
+                            }
+                            transform2(c0, c2);
+                            C2 c3 = c1;
+                            trans2MulNegI(c2.real, c2.imag, c3.real, c3.imag);
+                            it0[0] = c0, it2[0] = c2.mul(tp1[0]), it3[0] = c3.mul(tp3[0]);
+                        }
+                        dif(inout, stride_f * 2);
+                        dif(inout + stride_f * 2, stride_f);
+                        difTruncate(inout + stride_f * 3, stride_f, shift);
+                    }
+                    else
+                    {
+                        const size_t shift = valid_len - stride_f * 2;
+                        // [0, shift/4): c0, c1, c2 非零，c3 == 0（全程不碰 it3 和 tp3）
+                        for (auto end = inout_v + shift / 4; it0 < end; it0++, it1++, it2++, tp1++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0];
+                            if (RIRI_IN)
+                            {
+                                c0.permute(), c1.permute(), c2.permute();
+                                it1[0] = c1;
+                            }
+                            transform2(c0, c2);
+                            c2.real += c1.imag;
+                            c2.imag -= c1.real;
+                            it0[0] = c0, it2[0] = c2.mul(tp1[0]);
+                        }
+                        // [shift/4, stride_v): c2 == 0 且 c3 == 0（不读取 it2/it3，省去 transform2）
+                        for (auto end = inout_v + stride_v; it0 < end; it0++, it1++, it2++, tp1++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0];
+                            if (RIRI_IN)
+                            {
+                                c0.permute(), c1.permute();
+                                it0[0] = c0, it1[0] = c1;
+                            }
+                            C2 c2(c0.real + c1.imag, c0.imag - c1.real);
+                            it2[0] = c2.mul(tp1[0]);
+                        }
+                        dif(inout, stride_f * 2);
+                        difTruncate(inout + stride_f * 2, stride_f, shift);
+                    }
+                }
+                // 给定输入有效长度 <= valid_len（[valid_len, float_len) 默认为 0，不读取该区间），
+                // 输出有效频域范围：
+                //   valid_len <= float_len * 3 / 4: [0, valid_len) 以及 [float_len - (valid_len - float_len / 2), float_len)
+                //   valid_len >  float_len * 3 / 4: [0, float_len)
+                template <bool RIRI_IN = false>
+                void difTruncateRealTop(Float inout[], size_t float_len, size_t valid_len)
+                {
+                    assert(valid_len <= float_len);
+                    assert(valid_len > float_len / 2);
+                    assert(valid_len % 4 == 0);
+                    if (float_len <= 8 || float_len == valid_len)
+                    {
+                        dif<RIRI_IN>(inout, float_len);
+                        return;
+                    }
+                    expand(float_len);
+                    const size_t stride_f = float_len / 4, stride_v = stride_f / 4;
+                    auto inout_v = reinterpret_cast<C2 *>(inout);
+                    auto it0 = inout_v, it1 = it0 + stride_v, it2 = it1 + stride_v, it3 = it2 + stride_v;
+                    auto tp1 = this->getTable1(float_len / 2), tp3 = this->getTable3(float_len / 2);
+
+                    if (valid_len > stride_f * 3)
+                    {
+                        const size_t shift = valid_len - stride_f * 3;
+                        // [0, shift/4): c0, c1, c2, c3 均非零
+                        for (auto end = inout_v + shift / 4; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0], c3 = it3[0];
+                            if (RIRI_IN)
+                            {
+                                c0.permute(), c1.permute(), c2.permute(), c3.permute();
+                            }
+                            difSplit(c0.real, c0.imag, c1.real, c1.imag, c2.real, c2.imag, c3.real, c3.imag);
+                            it0[0] = c0, it1[0] = c1, it2[0] = c2.mul(tp1[0]), it3[0] = c3.mul(tp3[0]);
+                        }
+                        // [shift/4, stride_v): c3 == 0，不读取 it3
+                        for (auto end = inout_v + stride_v; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0];
+                            if (RIRI_IN)
+                            {
+                                c0.permute(), c1.permute(), c2.permute();
+                                it1[0] = c1;
+                            }
+                            transform2(c0, c2);
+                            C2 c3 = c1;
+                            trans2MulNegI(c2.real, c2.imag, c3.real, c3.imag);
+                            it0[0] = c0, it2[0] = c2.mul(tp1[0]), it3[0] = c3.mul(tp3[0]);
+                        }
+                        // Q2 全段都需要与 Q3 配对，因此 Q2 与 Q3 均完整计算
+                        dif(inout, stride_f * 2);
+                        dif(inout + stride_f * 2, stride_f);
+                        dif(inout + stride_f * 3, stride_f);
+                    }
+                    else
+                    {
+                        const size_t shift = valid_len - stride_f * 2;
+                        // [0, shift/4): c0, c1, c2 非零，c3 == 0（不读取 it3，但需写出 it3 供 Q3 尾部截断）
+                        for (auto end = inout_v + shift / 4; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0];
+                            if (RIRI_IN)
+                            {
+                                c0.permute(), c1.permute(), c2.permute();
+                                it1[0] = c1;
+                            }
+                            transform2(c0, c2);
+                            C2 c3 = c1;
+                            trans2MulNegI(c2.real, c2.imag, c3.real, c3.imag);
+                            it0[0] = c0, it2[0] = c2.mul(tp1[0]), it3[0] = c3.mul(tp3[0]);
+                        }
+                        // [shift/4, stride_v): c2 == 0 且 c3 == 0（不读取 it2、it3，省去前半加减法）
+                        for (auto end = inout_v + stride_v; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0];
+                            if (RIRI_IN)
+                            {
+                                c0.permute(), c1.permute();
+                                it0[0] = c0, it1[0] = c1;
+                            }
+                            C2 c2 = c0, c3 = c1;
+                            trans2MulNegI(c2.real, c2.imag, c3.real, c3.imag);
+                            it2[0] = c2.mul(tp1[0]), it3[0] = c3.mul(tp3[0]);
+                        }
+                        dif(inout, stride_f * 2);
+                        difTruncate(inout + stride_f * 2, stride_f, shift);
+                        difTruncateTail(inout + stride_f * 3, stride_f, shift);
+                    }
+                }
+
+                // 已知频域长度为 valid_len，时域 [valid_len, float_len) 部分为 0（不读取该区间），
+                // 进行逆变换，求 [0, valid_len) 部分的时域
+                template <bool RIRI_OUT = false>
+                void iditTruncateTop(Float inout[], size_t float_len, size_t valid_len)
+                {
+                    assert(valid_len <= float_len);
+                    assert(valid_len > float_len / 2);
+                    assert(valid_len % 4 == 0);
+                    if (valid_len == 0)
+                    {
+                        return;
+                    }
+                    if (float_len == valid_len)
+                    {
+                        idit<RIRI_OUT>(inout, float_len);
+                        return;
+                    }
+                    expand(float_len);
+                    const size_t stride_f = float_len / 4, stride_v = stride_f / 4;
+                    auto tp1 = this->getTable1(float_len / 2), tp3 = this->getTable3(float_len / 2);
+                    auto inout_v = reinterpret_cast<C2 *>(inout);
+                    constexpr F2 HALF = F2(0.5);
+
+                    if (valid_len > stride_f * 3)
+                    {
+                        idit(inout, stride_f * 2);
+                        idit(inout + stride_f * 2, stride_f);
+                        const size_t shift = valid_len - stride_f * 3;
+                        auto it0 = reinterpret_cast<C2 *>(inout + shift), it1 = it0 + stride_v, it2 = it1 + stride_v, it3 = it2 + stride_v;
+                        tp1 += shift / 4, tp3 += shift / 4;
+                        // it0, it1, it2 上一层已知，it3 当前层为 0（不读取 it3）
+                        for (auto end = inout_v + stride_v; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0].mulConj(tp1[0]);
+                            C2 c3(c2.real - c1.imag, c2.imag + c1.real);
+                            c2 += c3;
+                            c1 += c1;
+                            transform2(c0, c2);
+                            if (RIRI_OUT)
+                            {
+                                c0.permute(), c1.permute(), c2.permute();
+                            }
+                            it0[0] = c0, it1[0] = c1, it2[0] = c2, it3[0] = c3.mul(tp3[0]);
+                        }
+                        iditTruncate(inout + stride_f * 3, stride_f, shift);
+                        it0 -= stride_v, it1 -= stride_v, it2 -= stride_v, it3 -= stride_v, tp1 -= stride_v, tp3 -= stride_v;
+                        for (auto end = it0 + shift / 4; it0 < end; it0++, it1++, it2++, it3++, tp1++, tp3++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0].mulConj(tp1[0]), c3 = it3[0].mulConj(tp3[0]);
+                            iditSplit(c0.real, c0.imag, c1.real, c1.imag, c2.real, c2.imag, c3.real, c3.imag);
+                            if (RIRI_OUT)
+                            {
+                                c0.permute(), c1.permute(), c2.permute(), c3.permute();
+                            }
+                            it0[0] = c0, it1[0] = c1, it2[0] = c2, it3[0] = c3;
+                        }
+                    }
+                    else
+                    {
+                        idit(inout, stride_f * 2);
+                        const size_t shift = valid_len - stride_f * 2;
+                        auto it0 = reinterpret_cast<C2 *>(inout + shift), it1 = it0 + stride_v, it2 = it1 + stride_v;
+                        tp1 += shift / 4;
+                        // it0, it1 上一层已知，it2, it3 当前层均为 0（全程不碰 it3 和 tp3）
+                        for (auto end = inout_v + stride_v; it0 < end; it0++, it1++, it2++, tp1++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0];
+                            C2 c2(c0.real + c1.imag, c0.imag - c1.real);
+                            c0 += c0, c1 += c1;
+                            if (RIRI_OUT)
+                            {
+                                c0.permute(), c1.permute();
+                            }
+                            it0[0] = c0, it1[0] = c1, it2[0] = c2.mul(tp1[0]) * HALF;
+                        }
+                        iditTruncate(inout + stride_f * 2, stride_f, shift);
+                        it0 -= stride_v, it1 -= stride_v, it2 -= stride_v, tp1 -= stride_v;
+                        // it0, it1, it2 上一层已知，it3 当前层为 0
+                        for (auto end = it0 + shift / 4; it0 < end; it0++, it1++, it2++, tp1++)
+                        {
+                            C2 c0 = it0[0], c1 = it1[0], c2 = it2[0].mulConj(tp1[0]);
+                            C2 c3(c2.real - c1.imag, c2.imag + c1.real);
+                            c2 += c3;
+                            c1 += c1;
+                            transform2(c0, c2);
+                            if (RIRI_OUT)
+                            {
+                                c0.permute(), c1.permute(), c2.permute();
+                            }
+                            it0[0] = c0, it1[0] = c1, it2[0] = c2;
                         }
                     }
                 }
 
-                template <bool RIRI_IN>
+                template <bool RIRI_IN = false>
                 void difSmall(Float inout[], size_t float_len)
                 {
                     if (float_len <= 2)
                     {
                         return;
                     }
-                    auto itc = reinterpret_cast<C2 *>(inout);
-                    auto itf = reinterpret_cast<F2 *>(inout);
                     if (float_len == 4) // 2
                     {
                         if (RIRI_IN)
@@ -639,15 +1140,13 @@ namespace hint
                         inout[4] = r2, inout[5] = r3, inout[6] = i2, inout[7] = i3;
                     }
                 }
-                template <bool RIRI_OUT>
+                template <bool RIRI_OUT = false>
                 void iditSmall(Float inout[], size_t float_len)
                 {
                     if (float_len <= 2)
                     {
                         return;
                     }
-                    auto itc = reinterpret_cast<C2 *>(inout);
-                    auto itf = reinterpret_cast<F2 *>(inout);
                     if (float_len == 4) // 2
                     {
                         transform2(inout[0], inout[1]);
@@ -928,42 +1427,925 @@ namespace hint
                 real_dot_binrev2(in_out1, in2, float_len);
                 fft.template idit<true>(in_out1, float_len);
             }
+            template <typename Float>
+            inline void real_dot_binrev2_truncate(Float in_out[], const Float in[], size_t float_len, size_t conv_len)
+            {
+                using F2 = Float2<Float>;
+                assert(is_2pow(float_len) && float_len >= 16);
+                assert(conv_len <= float_len && conv_len > float_len / 2 && conv_len % 4 == 0);
+                conv_len = std::min(conv_len, float_len / 4 * 3);
+                Float inv = Float(1) / float_len;
+                real_dot_binrev<2>(in_out, in, 16, inv);
+                inv = Float(0.25) / float_len;
+                const F2 invx = F2::from1(inv);
+                BinRevTableC2HP<Float> table(31, 32);
+                for (size_t begin = 16; begin < float_len; begin *= 2)
+                {
+                    table.reset(begin / 2);
+                    auto it0 = in_out + begin, it1 = it0 + begin - 4;
+                    auto it2 = in + begin, it3 = it2 + begin - 4;
+                    auto end = std::min(in_out + conv_len, it0 + begin / 2);
+                    for (; it0 < end; it0 += 4, it1 -= 4, it2 += 4, it3 -= 4)
+                    {
+                        dot_rfftX2(it0, it1, it2, it3, table.iterate(), invx);
+                    }
+                }
+            }
+
+            template <typename Float>
+            inline void real_conv_truncate(Float *in_out1, Float *in2, size_t float_len, size_t conv_len)
+            {
+                assert(is_2pow(float_len) && float_len >= 16);
+                assert(float_len <= FFT_MAX_LEN * 2);
+                assert(conv_len > 0 && conv_len <= float_len);
+                conv_len = (conv_len + 3) / 4 * 4;
+                if (conv_len <= float_len / 2)
+                {
+                    float_len = std::max<size_t>(16, int_ceil2(conv_len));
+                }
+                if (conv_len == float_len)
+                {
+                    real_conv(in_out1, in2, float_len);
+                    return;
+                }
+                static FFT<Float> fft;
+                fft.expand(float_len);
+                fft.template difTruncateRealTop<true>(in_out1, float_len, conv_len);
+                if (in_out1 != in2)
+                {
+                    fft.template difTruncateRealTop<true>(in2, float_len, conv_len);
+                }
+                real_dot_binrev2_truncate(in_out1, in2, float_len, conv_len);
+                fft.template iditTruncateTop<true>(in_out1, float_len, conv_len);
+            }
+        }
+
+    }
+}
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace tft_test
+{
+    using hint::Complex2;
+    using hint::fill_zero;
+    using hint::int_ceil2;
+    using hint::transform::fft::FFT;
+
+    struct CaseFailure
+    {
+        size_t float_len;
+        size_t valid_len;
+        double rel_err;
+    };
+
+    inline std::vector<double> make_random_vec(size_t len, std::mt19937_64 &rng)
+    {
+        std::uniform_real_distribution<double> dist(-1.0, 1.0);
+        std::vector<double> v(len);
+        for (size_t i = 0; i < len; ++i)
+        {
+            v[i] = dist(rng);
+        }
+        return v;
+    }
+
+    inline double calc_rel_err(const double *test, const double *ref, size_t len, double scale = 1.0)
+    {
+        double max_diff = 0.0;
+        double max_ref = 0.0;
+        for (size_t i = 0; i < len; ++i)
+        {
+            if (std::isnan(test[i]) || std::isnan(ref[i]))
+            {
+                return std::numeric_limits<double>::quiet_NaN();
+            }
+            const double val = test[i] * scale;
+            max_diff = std::max(max_diff, std::abs(val - ref[i]));
+            max_ref = std::max(max_ref, std::abs(ref[i]));
+        }
+        return (max_ref > 0.0) ? (max_diff / max_ref) : max_diff;
+    }
+
+    inline bool is_err_bad(double err, double tol)
+    {
+        return std::isnan(err) || err > tol;
+    }
+
+    inline void update_worst(double &worst, double err)
+    {
+        if (std::isnan(err))
+        {
+            worst = err;
+        }
+        else if (!std::isnan(worst))
+        {
+            worst = std::max(worst, err);
         }
     }
-}
 
-#include <chrono>
+    inline void print_summary(const char *name, size_t total_cases, double worst_err,
+                              const std::vector<CaseFailure> &failures)
+    {
+        std::cout << std::left << std::setw(30) << name
+                  << " | cases: " << std::setw(5) << total_cases
+                  << " | pass: " << std::setw(5) << (total_cases - failures.size())
+                  << " | fail: " << std::setw(4) << failures.size()
+                  << " | worst_rel_err: " << std::scientific << std::setprecision(2) << worst_err << "\n";
+        const size_t show = std::min<size_t>(failures.size(), 8);
+        for (size_t i = 0; i < show; ++i)
+        {
+            std::cout << "    [FAIL] float_len=" << failures[i].float_len
+                      << ", valid_len=" << failures[i].valid_len
+                      << ", rel_err=" << failures[i].rel_err << "\n";
+        }
+        if (failures.size() > show)
+        {
+            std::cout << "    ... (" << (failures.size() - show) << " more failed cases)\n";
+        }
+    }
 
-void test_conv()
-{
-    alignas(32) static double arr1[1 << 23] = {};
-    alignas(32) static double arr2[1 << 23] = {};
-    size_t len = 1 << 19, loop = 1e3;
+    // 1. 测试 difTruncate (前缀截断)
+    bool test_difTruncate(FFT<double> &fft, std::mt19937_64 &rng, double tol = 1e-11)
+    {
+        size_t total = 0;
+        double worst_err = 0.0;
+        std::vector<CaseFailure> failures;
 
-    for (int i = 0; i < len / 2; i++)
-    {
-        arr1[i] = 5;
-        arr2[i] = 2;
+        for (size_t float_len : {size_t(4), size_t(8), size_t(16), size_t(32), size_t(64),
+                                 size_t(128), size_t(256), size_t(512), size_t(1024), size_t(4096)})
+        {
+            for (size_t valid_len = 4; valid_len <= float_len; valid_len += 4)
+            {
+                auto src = make_random_vec(float_len, rng);
+                auto ref = src, out = src;
+                fft.template dif<false>(ref.data(), float_len);
+                fft.difTruncate(out.data(), float_len, valid_len);
+
+                const double err = calc_rel_err(out.data(), ref.data(), valid_len);
+                update_worst(worst_err, err);
+                if (is_err_bad(err, tol))
+                {
+                    failures.push_back({float_len, valid_len, err});
+                }
+                ++total;
+            }
+        }
+        print_summary("difTruncate", total, worst_err, failures);
+        return failures.empty();
     }
-    std::memset(arr1 + len / 2, 0, sizeof(double) * (len - len / 2));
-    std::memset(arr2 + len / 2, 0, sizeof(double) * (len - len / 2));
-    auto t1 = std::chrono::steady_clock::now();
+
+    // 2. 测试 difTruncateTail (后缀截断 [float_len - valid_len, float_len))
+    bool test_difTruncateTail(FFT<double> &fft, std::mt19937_64 &rng, double tol = 1e-11)
     {
-        hint::transform::fft::real_conv(arr1, arr2, len);
+        size_t total = 0;
+        double worst_err = 0.0;
+        std::vector<CaseFailure> failures;
+
+        for (size_t float_len : {size_t(4), size_t(8), size_t(16), size_t(32), size_t(64),
+                                 size_t(128), size_t(256), size_t(512), size_t(1024), size_t(4096)})
+        {
+            for (size_t valid_len = 4; valid_len <= float_len; valid_len += 4)
+            {
+                auto src = make_random_vec(float_len, rng);
+                auto ref = src, out = src;
+                fft.template dif<false>(ref.data(), float_len);
+                fft.difTruncateTail(out.data(), float_len, valid_len);
+
+                const size_t tail_pos = float_len - valid_len;
+                const double err = calc_rel_err(out.data() + tail_pos, ref.data() + tail_pos, valid_len);
+                update_worst(worst_err, err);
+                if (is_err_bad(err, tol))
+                {
+                    failures.push_back({float_len, valid_len, err});
+                }
+                ++total;
+            }
+        }
+        print_summary("difTruncateTail", total, worst_err, failures);
+        return failures.empty();
     }
-    auto t2 = std::chrono::steady_clock::now();
-    for (int i = 0; i < len; i++)
+
+    // 3. 测试 difTruncateTop<RIRI_IN> (NaN 毒丸验证不读零尾部)
+    template <bool RIRI_IN>
+    bool test_difTruncateTop(FFT<double> &fft, std::mt19937_64 &rng, double tol = 1e-11)
     {
-        std::cout << uint64_t(arr1[i] + 0.5) << ' ';
+        size_t total = 0;
+        double worst_err = 0.0;
+        std::vector<CaseFailure> failures;
+        const double nan_val = std::numeric_limits<double>::quiet_NaN();
+
+        for (size_t float_len : {size_t(4), size_t(8), size_t(16), size_t(32), size_t(64),
+                                 size_t(128), size_t(256), size_t(512), size_t(1024), size_t(4096)})
+        {
+            for (size_t valid_len = float_len / 2 + 4; valid_len <= float_len; valid_len += 4)
+            {
+                auto src = make_random_vec(valid_len, rng);
+                std::vector<double> ref(float_len, 0.0);
+                std::copy(src.begin(), src.end(), ref.begin());
+                fft.template dif<RIRI_IN>(ref.data(), float_len);
+
+                std::vector<double> out(float_len, nan_val);
+                std::copy(src.begin(), src.end(), out.begin());
+                fft.template difTruncateTop<RIRI_IN>(out.data(), float_len, valid_len);
+
+                const double err = calc_rel_err(out.data(), ref.data(), valid_len);
+                update_worst(worst_err, err);
+                if (is_err_bad(err, tol))
+                {
+                    failures.push_back({float_len, valid_len, err});
+                }
+                ++total;
+            }
+        }
+        print_summary(RIRI_IN ? "difTruncateTop<true>" : "difTruncateTop<false>",
+                      total, worst_err, failures);
+        return failures.empty();
     }
-    std::cout << "\n";
-    std::cout << std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count() << "us\n";
-}
+
+    // 4. 测试 difTruncateRealTop<RIRI_IN> (NaN 毒丸 + 对称双区间校验)
+    template <bool RIRI_IN>
+    bool test_difTruncateRealTop(FFT<double> &fft, std::mt19937_64 &rng, double tol = 1e-11)
+    {
+        size_t total = 0;
+        double worst_err = 0.0;
+        std::vector<CaseFailure> failures;
+        const double nan_val = std::numeric_limits<double>::quiet_NaN();
+
+        for (size_t float_len : {size_t(16), size_t(32), size_t(64), size_t(128),
+                                 size_t(256), size_t(512), size_t(1024), size_t(4096)})
+        {
+            for (size_t valid_len = float_len / 2 + 4; valid_len <= float_len; valid_len += 4)
+            {
+                auto src = make_random_vec(valid_len, rng);
+                std::vector<double> ref(float_len, 0.0);
+                std::copy(src.begin(), src.end(), ref.begin());
+                fft.template dif<RIRI_IN>(ref.data(), float_len);
+
+                std::vector<double> out(float_len, nan_val);
+                std::copy(src.begin(), src.end(), out.begin());
+                fft.template difTruncateRealTop<RIRI_IN>(out.data(), float_len, valid_len);
+
+                double err = 0.0;
+                if (valid_len <= float_len * 3 / 4)
+                {
+                    const size_t shift = valid_len - float_len / 2;
+                    const size_t tail_pos = float_len - shift;
+                    const double err_head = calc_rel_err(out.data(), ref.data(), valid_len);
+                    const double err_tail = calc_rel_err(out.data() + tail_pos, ref.data() + tail_pos, shift);
+                    err = (std::isnan(err_head) || std::isnan(err_tail))
+                              ? std::numeric_limits<double>::quiet_NaN()
+                              : std::max(err_head, err_tail);
+                }
+                else
+                {
+                    err = calc_rel_err(out.data(), ref.data(), float_len);
+                }
+                update_worst(worst_err, err);
+                if (is_err_bad(err, tol))
+                {
+                    failures.push_back({float_len, valid_len, err});
+                }
+                ++total;
+            }
+        }
+        print_summary(RIRI_IN ? "difTruncateRealTop<true>" : "difTruncateRealTop<false>",
+                      total, worst_err, failures);
+        return failures.empty();
+    }
+
+    // 5. 测试 iditTruncate (混合域逆变换)
+    bool test_iditTruncate(FFT<double> &fft, std::mt19937_64 &rng, double tol = 1e-10)
+    {
+        size_t total = 0;
+        double worst_err = 0.0;
+        std::vector<CaseFailure> failures;
+
+        for (size_t float_len : {size_t(4), size_t(8), size_t(16), size_t(32), size_t(64),
+                                 size_t(128), size_t(256), size_t(512), size_t(1024)})
+        {
+            const double scale = static_cast<double>(float_len / 2);
+            const double inv_scale = 1.0 / scale;
+
+            for (size_t valid_len = 4; valid_len <= float_len; valid_len += 4)
+            {
+                auto orig_time = make_random_vec(float_len, rng);
+                auto freq = orig_time;
+                fft.template dif<false>(freq.data(), float_len);
+
+                std::vector<double> work(float_len);
+                std::copy(freq.begin(), freq.begin() + valid_len, work.begin());
+                for (size_t i = valid_len; i < float_len; ++i)
+                {
+                    work[i] = orig_time[i] * scale;
+                }
+
+                fft.iditTruncate(work.data(), float_len, valid_len);
+
+                const double err = calc_rel_err(work.data(), orig_time.data(), valid_len, inv_scale);
+                update_worst(worst_err, err);
+                if (is_err_bad(err, tol))
+                {
+                    failures.push_back({float_len, valid_len, err});
+                }
+                ++total;
+            }
+        }
+        print_summary("iditTruncate (mixed)", total, worst_err, failures);
+        return failures.empty();
+    }
+
+    // 6. 测试 iditTruncateTop<RIRI_OUT> (NaN 毒丸验证不读零尾部)
+    template <bool RIRI_OUT>
+    bool test_iditTruncateTop(FFT<double> &fft, std::mt19937_64 &rng, double tol = 1e-10)
+    {
+        size_t total = 0;
+        double worst_err = 0.0;
+        std::vector<CaseFailure> failures;
+        const double nan_val = std::numeric_limits<double>::quiet_NaN();
+
+        for (size_t float_len : {size_t(4), size_t(8), size_t(16), size_t(32), size_t(64),
+                                 size_t(128), size_t(256), size_t(512), size_t(1024), size_t(4096)})
+        {
+            const double inv_scale = 1.0 / static_cast<double>(float_len / 2);
+
+            for (size_t valid_len = float_len / 2 + 4; valid_len <= float_len; valid_len += 4)
+            {
+                auto orig_time = make_random_vec(valid_len, rng);
+                orig_time.resize(float_len, 0.0);
+
+                auto freq = orig_time;
+                fft.template dif<RIRI_OUT>(freq.data(), float_len);
+
+                std::vector<double> work(float_len, nan_val);
+                std::copy(freq.begin(), freq.begin() + valid_len, work.begin());
+
+                fft.template iditTruncateTop<RIRI_OUT>(work.data(), float_len, valid_len);
+
+                const double err = calc_rel_err(work.data(), orig_time.data(), valid_len, inv_scale);
+                update_worst(worst_err, err);
+                if (is_err_bad(err, tol))
+                {
+                    failures.push_back({float_len, valid_len, err});
+                }
+                ++total;
+            }
+        }
+        print_summary(RIRI_OUT ? "iditTruncateTop<true>" : "iditTruncateTop<false>",
+                      total, worst_err, failures);
+        return failures.empty();
+    }
+
+    // 7. 测试 real_dot_binrev2_truncate (中间未计算区填 NaN 验证绝不误读)
+    bool test_real_dot_binrev2_truncate(FFT<double> &fft, std::mt19937_64 &rng, double tol = 1e-11)
+    {
+        size_t total = 0;
+        double worst_err = 0.0;
+        std::vector<CaseFailure> failures;
+        const double nan_val = std::numeric_limits<double>::quiet_NaN();
+
+        for (size_t float_len : {size_t(16), size_t(32), size_t(64), size_t(128), size_t(256), size_t(1024)})
+        {
+            for (size_t valid_len = float_len / 2 + 4; valid_len <= float_len; valid_len += 4)
+            {
+                auto a = make_random_vec(float_len, rng);
+                auto b = make_random_vec(float_len, rng);
+                fft.template dif<true>(a.data(), float_len);
+                fft.template dif<true>(b.data(), float_len);
+
+                auto ref_a = a;
+                hint::transform::fft::real_dot_binrev2(ref_a.data(), b.data(), float_len);
+
+                auto test_a = a, test_b = b;
+                if (valid_len < float_len * 3 / 4)
+                {
+                    const size_t gap_end = float_len - (valid_len - float_len / 2);
+                    std::fill(test_a.begin() + valid_len, test_a.begin() + gap_end, nan_val);
+                    std::fill(test_b.begin() + valid_len, test_b.begin() + gap_end, nan_val);
+                }
+                hint::transform::fft::real_dot_binrev2_truncate(test_a.data(), test_b.data(), float_len, valid_len);
+
+                const double err = calc_rel_err(test_a.data(), ref_a.data(), valid_len);
+                update_worst(worst_err, err);
+                if (is_err_bad(err, tol))
+                {
+                    failures.push_back({float_len, valid_len, err});
+                }
+                ++total;
+            }
+        }
+        print_summary("real_dot_binrev2_truncate", total, worst_err, failures);
+        return failures.empty();
+    }
+
+    // 8. 端到端复数线性卷积校验 (对拍朴素 O(n^2))
+    bool test_tft_complex_conv(FFT<double> &fft, std::mt19937_64 &rng, double tol = 1e-10)
+    {
+        size_t total = 0;
+        double worst_err = 0.0;
+        std::vector<CaseFailure> failures;
+        const double nan_val = std::numeric_limits<double>::quiet_NaN();
+
+        const std::vector<std::pair<size_t, size_t>> lens = {
+            {3, 3}, {4, 4}, {5, 4}, {7, 7}, {9, 8}, {14, 14}, {17, 16}, {25, 25}, {33, 32}, {65, 64}, {129, 128}, {150, 140}, {200, 190}, {257, 256}, {380, 350}, {512, 513}, {1, 200}, {200, 1}};
+
+        for (auto [nA, nB] : lens)
+        {
+            const size_t n_out = nA + nB - 1;
+            const size_t valid_len = ((n_out + 1) & ~size_t(1)) * 2;
+            const size_t float_len = int_ceil2(valid_len);
+
+            auto a_riri = make_random_vec(nA * 2, rng);
+            auto b_riri = make_random_vec(nB * 2, rng);
+            std::vector<double> ref(n_out * 2, 0.0);
+            for (size_t i = 0; i < nA; ++i)
+            {
+                const double ar = a_riri[2 * i], ai = a_riri[2 * i + 1];
+                for (size_t j = 0; j < nB; ++j)
+                {
+                    const double br = b_riri[2 * j], bi = b_riri[2 * j + 1];
+                    ref[2 * (i + j)] += ar * br - ai * bi;
+                    ref[2 * (i + j) + 1] += ar * bi + ai * br;
+                }
+            }
+
+            std::vector<double> bufA(float_len, nan_val), bufB(float_len, nan_val);
+            std::copy(a_riri.begin(), a_riri.end(), bufA.begin());
+            std::fill(bufA.begin() + nA * 2, bufA.begin() + valid_len, 0.0);
+            std::copy(b_riri.begin(), b_riri.end(), bufB.begin());
+            std::fill(bufB.begin() + nB * 2, bufB.begin() + valid_len, 0.0);
+
+            fft.template difTruncateTop<true>(bufA.data(), float_len, valid_len);
+            fft.template difTruncateTop<true>(bufB.data(), float_len, valid_len);
+
+            const double inv_scale = 1.0 / static_cast<double>(float_len / 2);
+            auto *ca = reinterpret_cast<Complex2<double> *>(bufA.data());
+            const auto *cb = reinterpret_cast<const Complex2<double> *>(bufB.data());
+            for (size_t i = 0; i < valid_len / 4; ++i)
+            {
+                ca[i] = ca[i].mul(cb[i]) * inv_scale;
+            }
+            fft.template iditTruncateTop<true>(bufA.data(), float_len, valid_len);
+
+            const double err = calc_rel_err(bufA.data(), ref.data(), n_out * 2);
+            update_worst(worst_err, err);
+            if (is_err_bad(err, tol))
+            {
+                failures.push_back({float_len, valid_len, err});
+            }
+            ++total;
+        }
+        print_summary("tft_complex_conv (e2e)", total, worst_err, failures);
+        return failures.empty();
+    }
+
+    // 9. 端到端实数截断卷积校验 (含 A*B 及自卷积 A*A，尾部填 NaN，对拍朴素 O(n^2))
+    bool test_real_conv_truncate(std::mt19937_64 &rng, double tol = 1e-10)
+    {
+        size_t total = 0;
+        double worst_err = 0.0;
+        std::vector<CaseFailure> failures;
+        const double nan_val = std::numeric_limits<double>::quiet_NaN();
+
+        const std::vector<std::pair<size_t, size_t>> lens = {
+            {6, 6}, {7, 6}, {8, 8}, {9, 9}, {10, 10}, {13, 12}, {17, 17}, {25, 24}, {33, 33}, {48, 48}, {65, 64}, {96, 97}, {129, 128}, {190, 180}, {257, 256}, {380, 350}, {513, 512}, {1, 300}, {300, 1}};
+
+        for (auto [nA, nB] : lens)
+        {
+            const size_t n_out = nA + nB - 1;
+            const size_t valid_len = (n_out + 3) & ~size_t(3);
+            const size_t float_len = std::max<size_t>(16, int_ceil2(valid_len));
+
+            auto a = make_random_vec(nA, rng);
+            auto b = make_random_vec(nB, rng);
+            std::vector<double> ref(n_out, 0.0);
+            for (size_t i = 0; i < nA; ++i)
+            {
+                for (size_t j = 0; j < nB; ++j)
+                {
+                    ref[i + j] += a[i] * b[j];
+                }
+            }
+
+            std::vector<double> bufA(float_len, nan_val), bufB(float_len, nan_val);
+            std::copy(a.begin(), a.end(), bufA.begin());
+            std::fill(bufA.begin() + nA, bufA.begin() + valid_len, 0.0);
+            std::copy(b.begin(), b.end(), bufB.begin());
+            std::fill(bufB.begin() + nB, bufB.begin() + valid_len, 0.0);
+
+            hint::transform::fft::real_conv_truncate(bufA.data(), bufB.data(), float_len, n_out);
+
+            const double err = calc_rel_err(bufA.data(), ref.data(), n_out);
+            update_worst(worst_err, err);
+            if (is_err_bad(err, tol))
+            {
+                failures.push_back({float_len, valid_len, err});
+            }
+            ++total;
+
+            // 自卷积测试 (in_out1 == in2)
+            if (nA == nB)
+            {
+                std::vector<double> ref_sq(n_out, 0.0);
+                for (size_t i = 0; i < nA; ++i)
+                {
+                    for (size_t j = 0; j < nA; ++j)
+                    {
+                        ref_sq[i + j] += a[i] * a[j];
+                    }
+                }
+                std::vector<double> bufSq(float_len, nan_val);
+                std::copy(a.begin(), a.end(), bufSq.begin());
+                std::fill(bufSq.begin() + nA, bufSq.begin() + valid_len, 0.0);
+
+                hint::transform::fft::real_conv_truncate(bufSq.data(), bufSq.data(), float_len, n_out);
+
+                const double err_sq = calc_rel_err(bufSq.data(), ref_sq.data(), n_out);
+                update_worst(worst_err, err_sq);
+                if (is_err_bad(err_sq, tol))
+                {
+                    failures.push_back({float_len, valid_len, err_sq});
+                }
+                ++total;
+            }
+        }
+        print_summary("real_conv_truncate (e2e+sq)", total, worst_err, failures);
+        return failures.empty();
+    }
+
+    bool run_correctness_suite()
+    {
+        FFT<double> fft;
+        fft.expand(size_t(1) << 16);
+        std::mt19937_64 rng(20261215ULL);
+
+        std::cout << "=== [1/3] Running Full Truncated FFT Correctness Suite ===\n";
+        bool ok = true;
+        ok &= test_difTruncate(fft, rng);
+        ok &= test_difTruncateTail(fft, rng);
+        ok &= test_difTruncateTop<false>(fft, rng);
+        ok &= test_difTruncateTop<true>(fft, rng);
+        ok &= test_difTruncateRealTop<false>(fft, rng);
+        ok &= test_difTruncateRealTop<true>(fft, rng);
+        ok &= test_iditTruncate(fft, rng);
+        ok &= test_iditTruncateTop<false>(fft, rng);
+        ok &= test_iditTruncateTop<true>(fft, rng);
+        ok &= test_real_dot_binrev2_truncate(fft, rng);
+        ok &= test_tft_complex_conv(fft, rng);
+        ok &= test_real_conv_truncate(rng);
+        std::cout << "=== Correctness Result: " << (ok ? "ALL PASSED" : "FAILED") << " ===\n\n";
+        return ok;
+    }
+
+    struct BenchPoint
+    {
+        size_t seg, n_out;
+        double ratio, full_med, full_min, tft_med, tft_min;
+        double speedup, saved_pct, rel_err;
+    };
+
+    inline void print_bench_table(const std::string &title, const char *full_col, const char *tft_col,
+                                  const std::vector<BenchPoint> &results)
+    {
+        auto fmt = [](double val, int prec, const char *suffix)
+        {
+            std::ostringstream oss;
+            oss << std::fixed << std::setprecision(prec) << val << suffix;
+            return oss.str();
+        };
+
+        std::cout << title << "\n";
+        std::cout << std::left
+                  << std::setw(5) << "Pt" << std::setw(10) << "n_out" << std::setw(8) << "t/L"
+                  << std::setw(13) << full_col << std::setw(13) << "Full_min"
+                  << std::setw(13) << tft_col << std::setw(13) << "TFT_min"
+                  << std::setw(9) << "Speedup" << std::setw(9) << "Saved" << std::setw(10) << "RelErr" << "\n"
+                  << std::string(103, '-') << "\n";
+
+        for (const auto &r : results)
+        {
+            std::cout << std::left
+                      << std::setw(5) << r.seg << std::setw(10) << r.n_out
+                      << std::fixed << std::setprecision(4) << std::setw(8) << r.ratio
+                      << std::setw(13) << fmt(r.full_med, 3, " ms")
+                      << std::setw(13) << fmt(r.full_min, 3, " ms")
+                      << std::setw(13) << fmt(r.tft_med, 3, " ms")
+                      << std::setw(13) << fmt(r.tft_min, 3, " ms")
+                      << std::setw(9) << fmt(r.speedup, 2, "x")
+                      << std::setw(9) << fmt(r.saved_pct, 1, "%")
+                      << std::scientific << std::setprecision(2) << std::setw(10) << r.rel_err << "\n";
+        }
+
+        std::cout << "\n[8 Segments Progression (TFT median)]\n"
+                  << std::left << std::setw(8) << "Seg" << std::setw(24) << "Range (n_out)"
+                  << std::setw(14) << "Start (ms)" << std::setw(14) << "End (ms)"
+                  << std::setw(14) << "Delta (ms)" << "\n"
+                  << std::string(74, '-') << "\n";
+
+        for (size_t i = 0; i + 1 < results.size(); ++i)
+        {
+            const auto &a = results[i];
+            const auto &b = results[i + 1];
+            std::string range = std::to_string(a.n_out) + " -> " + std::to_string(b.n_out);
+            std::cout << std::left << std::setw(8) << (i + 1) << std::setw(24) << range
+                      << std::fixed << std::setprecision(3)
+                      << std::setw(14) << a.tft_med << std::setw(14) << b.tft_med
+                      << std::showpos << std::setw(14) << (b.tft_med - a.tft_med)
+                      << std::noshowpos << "\n";
+        }
+        std::cout << "\n";
+    }
+
+    // 复数卷积基准引擎
+    class ComplexConvBenchEngine
+    {
+    public:
+        explicit ComplexConvBenchEngine(size_t max_complex_len)
+        {
+            const size_t float_len = int_ceil2(max_complex_len) * 2;
+            fft_.expand(float_len);
+            buf_a_.resize(float_len, 0.0);
+            buf_b_.resize(float_len, 0.0);
+        }
+
+        void convolve_full(const double *f, size_t nf, const double *g, size_t ng, double *out)
+        {
+            const size_t n_out = nf + ng - 1;
+            const size_t L = int_ceil2(n_out);
+            const size_t float_len = L * 2;
+
+            double *a = buf_a_.data(), *b = buf_b_.data();
+            std::memcpy(a, f, nf * 2 * sizeof(double));
+            fill_zero(a + nf * 2, a + float_len);
+            std::memcpy(b, g, ng * 2 * sizeof(double));
+            fill_zero(b + ng * 2, b + float_len);
+
+            fft_.template dif<true>(a, float_len);
+            fft_.template dif<true>(b, float_len);
+
+            const double inv_L = 1.0 / static_cast<double>(L);
+            auto *ca = reinterpret_cast<Complex2<double> *>(a);
+            const auto *cb = reinterpret_cast<const Complex2<double> *>(b);
+            for (size_t i = 0; i < L / 2; ++i)
+            {
+                ca[i] = ca[i].mul(cb[i]) * inv_L;
+            }
+            fft_.template idit<true>(a, float_len);
+            std::memcpy(out, a, n_out * 2 * sizeof(double));
+        }
+
+        void convolve_tft(const double *f, size_t nf, const double *g, size_t ng,
+                          double *out, size_t align_complex = 2)
+        {
+            const size_t n_out = nf + ng - 1;
+            const size_t L = int_ceil2(n_out);
+            const size_t t_complex = std::min(L, ((n_out + align_complex - 1) / align_complex) * align_complex);
+            const size_t float_len = L * 2, valid_len = t_complex * 2;
+
+            double *a = buf_a_.data(), *b = buf_b_.data();
+            std::memcpy(a, f, nf * 2 * sizeof(double));
+            fill_zero(a + nf * 2, a + valid_len);
+            std::memcpy(b, g, ng * 2 * sizeof(double));
+            fill_zero(b + ng * 2, b + valid_len);
+
+            fft_.template difTruncateTop<true>(a, float_len, valid_len);
+            fft_.template difTruncateTop<true>(b, float_len, valid_len);
+
+            const double inv_L = 1.0 / static_cast<double>(L);
+            auto *ca = reinterpret_cast<Complex2<double> *>(a);
+            const auto *cb = reinterpret_cast<const Complex2<double> *>(b);
+            for (size_t i = 0; i < valid_len / 4; ++i)
+            {
+                ca[i] = ca[i].mul(cb[i]) * inv_L;
+            }
+            fft_.template iditTruncateTop<true>(a, float_len, valid_len);
+            std::memcpy(out, a, n_out * 2 * sizeof(double));
+        }
+
+    private:
+        FFT<double> fft_;
+        std::vector<double> buf_a_, buf_b_;
+    };
+
+    // 复数卷积 L = 2^20 8 分段基准测试
+    void run_bench_complex_L20_8seg(size_t align_complex = 2)
+    {
+        using Clock = std::chrono::steady_clock;
+        constexpr size_t L = size_t(1) << 20;
+        constexpr size_t HALF = L >> 1, STEP = HALF >> 3;
+        constexpr int BATCHES = 9, REPS = 5;
+
+        ComplexConvBenchEngine engine(L);
+        {
+            std::mt19937_64 warm_rng(999ULL);
+            auto wf = make_random_vec((HALF / 2 + 1) * 2, warm_rng);
+            auto wg = make_random_vec((HALF / 2 + 1) * 2, warm_rng);
+            std::vector<double> wout((HALF + 1) * 2);
+            for (int i = 0; i < 3; ++i)
+            {
+                engine.convolve_full(wf.data(), HALF / 2 + 1, wg.data(), HALF / 2 + 1, wout.data());
+                engine.convolve_tft(wf.data(), HALF / 2 + 1, wg.data(), HALF / 2 + 1, wout.data(), align_complex);
+            }
+        }
+
+        const std::vector<size_t> points = {
+            HALF + 1, HALF + 1 * STEP, HALF + 2 * STEP, HALF + 3 * STEP,
+            HALF + 4 * STEP, HALF + 5 * STEP, HALF + 6 * STEP, HALF + 7 * STEP, L};
+
+        std::mt19937_64 rng(20261211ULL);
+        volatile double sink = 0.0;
+        std::vector<BenchPoint> results;
+        results.reserve(points.size());
+
+        for (size_t seg = 0; seg < points.size(); ++seg)
+        {
+            const size_t n_out = points[seg];
+            const size_t nf = (n_out + 1) / 2, ng = n_out + 1 - nf;
+            auto f = make_random_vec(nf * 2, rng);
+            auto g = make_random_vec(ng * 2, rng);
+            std::vector<double> out_full(n_out * 2), out_tft(n_out * 2);
+
+            engine.convolve_full(f.data(), nf, g.data(), ng, out_full.data());
+            engine.convolve_tft(f.data(), nf, g.data(), ng, out_tft.data(), align_complex);
+            const double rel_err = calc_rel_err(out_tft.data(), out_full.data(), n_out * 2);
+            if (is_err_bad(rel_err, 1e-9))
+            {
+                throw std::runtime_error("Complex bench accuracy check failed at n_out=" + std::to_string(n_out));
+            }
+
+            std::vector<double> s_full(BATCHES), s_tft(BATCHES);
+            for (int b = 0; b < BATCHES; ++b)
+            {
+                auto t0 = Clock::now();
+                for (int r = 0; r < REPS; ++r)
+                {
+                    engine.convolve_full(f.data(), nf, g.data(), ng, out_full.data());
+                    sink = out_full[0];
+                }
+                auto t1 = Clock::now();
+                s_full[b] = std::chrono::duration<double, std::milli>(t1 - t0).count() / REPS;
+
+                auto t2 = Clock::now();
+                for (int r = 0; r < REPS; ++r)
+                {
+                    engine.convolve_tft(f.data(), nf, g.data(), ng, out_tft.data(), align_complex);
+                    sink = out_tft[0];
+                }
+                auto t3 = Clock::now();
+                s_tft[b] = std::chrono::duration<double, std::milli>(t3 - t2).count() / REPS;
+            }
+            std::sort(s_full.begin(), s_full.end());
+            std::sort(s_tft.begin(), s_tft.end());
+            const double f_med = s_full[BATCHES / 2], t_med = s_tft[BATCHES / 2];
+
+            results.push_back({seg, n_out, static_cast<double>(n_out) / L,
+                               f_med, s_full.front(), t_med, s_tft.front(),
+                               f_med / t_med, (1.0 - t_med / f_med) * 100.0, rel_err});
+        }
+        (void)sink;
+
+        std::ostringstream title;
+        title << "=== [2/3] Complex Conv Benchmark (L = 2^20, align_complex = " << align_complex
+              << ", " << BATCHES << "x" << REPS << " interleaved) ===";
+        print_bench_table(title.str(), "Full_med", "TFT_med", results);
+    }
+
+    // 实数卷积 N = 2^21 (2,097,152 reals) 8 分段基准测试：real_conv vs real_conv_truncate
+    void run_bench_real_N21_8seg()
+    {
+        using Clock = std::chrono::steady_clock;
+        constexpr size_t N = size_t(1) << 21;
+        constexpr size_t HALF = N >> 1, STEP = HALF >> 3;
+        constexpr int BATCHES = 9, REPS = 5;
+
+        std::vector<double> buf_a(N, 0.0), buf_b(N, 0.0);
+
+        auto run_real_full = [&](const std::vector<double> &f, const std::vector<double> &g, double *out, size_t n_out)
+        {
+            std::memcpy(buf_a.data(), f.data(), f.size() * sizeof(double));
+            fill_zero(buf_a.data() + f.size(), buf_a.data() + N);
+            std::memcpy(buf_b.data(), g.data(), g.size() * sizeof(double));
+            fill_zero(buf_b.data() + g.size(), buf_b.data() + N);
+            hint::transform::fft::real_conv(buf_a.data(), buf_b.data(), N);
+            std::memcpy(out, buf_a.data(), n_out * sizeof(double));
+        };
+
+        auto run_real_trunc = [&](const std::vector<double> &f, const std::vector<double> &g, double *out, size_t n_out)
+        {
+            const size_t valid_len = (n_out + 3) & ~size_t(3);
+            std::memcpy(buf_a.data(), f.data(), f.size() * sizeof(double));
+            fill_zero(buf_a.data() + f.size(), buf_a.data() + valid_len);
+            std::memcpy(buf_b.data(), g.data(), g.size() * sizeof(double));
+            fill_zero(buf_b.data() + g.size(), buf_b.data() + valid_len);
+            hint::transform::fft::real_conv_truncate(buf_a.data(), buf_b.data(), N, n_out);
+            std::memcpy(out, buf_a.data(), n_out * sizeof(double));
+        };
+
+        // Warm up
+        {
+            std::mt19937_64 warm_rng(777ULL);
+            auto wf = make_random_vec(HALF / 2 + 1, warm_rng);
+            auto wg = make_random_vec(HALF / 2 + 1, warm_rng);
+            std::vector<double> wout(HALF + 1);
+            for (int i = 0; i < 3; ++i)
+            {
+                run_real_full(wf, wg, wout.data(), HALF + 1);
+                run_real_trunc(wf, wg, wout.data(), HALF + 1);
+            }
+        }
+
+        const std::vector<size_t> points = {
+            HALF + 1, HALF + 1 * STEP, HALF + 2 * STEP, HALF + 3 * STEP,
+            HALF + 4 * STEP, HALF + 5 * STEP, HALF + 6 * STEP, HALF + 7 * STEP, N};
+
+        std::mt19937_64 rng(20261215ULL);
+        volatile double sink = 0.0;
+        std::vector<BenchPoint> results;
+        results.reserve(points.size());
+
+        for (size_t seg = 0; seg < points.size(); ++seg)
+        {
+            const size_t n_out = points[seg];
+            const size_t nf = (n_out + 1) / 2, ng = n_out + 1 - nf;
+            auto f = make_random_vec(nf, rng);
+            auto g = make_random_vec(ng, rng);
+            std::vector<double> out_full(n_out), out_tft(n_out);
+
+            run_real_full(f, g, out_full.data(), n_out);
+            run_real_trunc(f, g, out_tft.data(), n_out);
+            const double rel_err = calc_rel_err(out_tft.data(), out_full.data(), n_out);
+            if (is_err_bad(rel_err, 1e-9))
+            {
+                throw std::runtime_error("Real bench accuracy check failed at n_out=" + std::to_string(n_out));
+            }
+
+            std::vector<double> s_full(BATCHES), s_tft(BATCHES);
+            for (int b = 0; b < BATCHES; ++b)
+            {
+                auto t0 = Clock::now();
+                for (int r = 0; r < REPS; ++r)
+                {
+                    run_real_full(f, g, out_full.data(), n_out);
+                    sink = out_full[0];
+                }
+                auto t1 = Clock::now();
+                s_full[b] = std::chrono::duration<double, std::milli>(t1 - t0).count() / REPS;
+
+                auto t2 = Clock::now();
+                for (int r = 0; r < REPS; ++r)
+                {
+                    run_real_trunc(f, g, out_tft.data(), n_out);
+                    sink = out_tft[0];
+                }
+                auto t3 = Clock::now();
+                s_tft[b] = std::chrono::duration<double, std::milli>(t3 - t2).count() / REPS;
+            }
+            std::sort(s_full.begin(), s_full.end());
+            std::sort(s_tft.begin(), s_tft.end());
+            const double f_med = s_full[BATCHES / 2], t_med = s_tft[BATCHES / 2];
+
+            results.push_back({seg, n_out, static_cast<double>(n_out) / N,
+                               f_med, s_full.front(), t_med, s_tft.front(),
+                               f_med / t_med, (1.0 - t_med / f_med) * 100.0, rel_err});
+        }
+        (void)sink;
+
+        std::ostringstream title;
+        title << "=== [3/3] Real Conv Benchmark (N = 2^21 reals, " << BATCHES << "x" << REPS << " interleaved) ===";
+        print_bench_table(title.str(), "RealFull_med", "RealTFT_med", results);
+    }
+} // namespace tft_test
+
 #include "bind_cpu.hpp"
 int main()
 {
-    bind_cpu(0);
-    std::ios::sync_with_stdio(false);
-    std::cout.tie(nullptr);
-    test_conv();
+    try
+    {
+        bind_cpu(0);
+        std::ios::sync_with_stdio(false);
+        std::cout.tie(nullptr);
+
+        if (!tft_test::run_correctness_suite())
+        {
+            return 1;
+        }
+        tft_test::run_bench_complex_L20_8seg(2);
+        tft_test::run_bench_real_N21_8seg();
+        std::cout << "ALL DONE.\n";
+    }
+    catch (const std::exception &ex)
+    {
+        std::cerr << ex.what() << "\n";
+        return 1;
+    }
+    return 0;
 }

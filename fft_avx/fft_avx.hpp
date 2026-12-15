@@ -417,76 +417,73 @@ namespace hint
                 alignas(64) F64 table1[TABLE_LEN];
                 alignas(64) F64 table3[TABLE_LEN / 2];
             };
-            struct FFT
+
+            // c1 = c1 * (i)
+            // trans2(c0, c1)
+            template <typename Float>
+            inline void trans2MulI(Float &r0, Float &i0, Float &r1, Float &i1)
             {
+                // (r1,i1) * (i) = (-i1,r1)
+                // outr0 = r0 - i1
+                // outi0 = i0 + r1
+                // outr1 = r0 + i1
+                // outi1 = i0 - r1
+                auto temp = r1;
+                r1 = r0 + i1;
+                r0 = r0 - i1;
+                i1 = i0 - temp;
+                i0 = i0 + temp;
+            }
 
-                // c1 = c1 * (i)
-                // trans2(c0, c1)
-                template <typename Float>
-                static void trans2MulI(Float &r0, Float &i0, Float &r1, Float &i1)
-                {
-                    // (r1,i1) * (i) = (-i1,r1)
-                    // outr0 = r0 - i1
-                    // outi0 = i0 + r1
-                    // outr1 = r0 + i1
-                    // outi1 = i0 - r1
-                    auto temp = r1;
-                    r1 = r0 + i1;
-                    r0 = r0 - i1;
-                    i1 = i0 - temp;
-                    i0 = i0 + temp;
-                }
-
-                // c1 = c1 * (-i)
-                // trans2(c0, c1)
-                template <typename Float>
-                static void trans2MulNegI(Float &r0, Float &i0, Float &r1, Float &i1)
-                {
-                    // (r1,i1) * (-i) = (i1,-r1)
-                    // outr0 = r0 + i1
-                    // outi0 = i0 - r1
-                    // outr1 = r0 - i1
-                    // outi1 = i0 + r1
-                    auto temp = r1;
-                    r1 = r0 - i1;
-                    r0 = r0 + i1;
-                    i1 = i0 + temp;
-                    i0 = i0 - temp;
-                }
-                template <typename Float>
-                static void dif4(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
-                {
-                    difSplit(r0, i0, r1, i1, r2, i2, r3, i3);
-                    transform2(r0, r1);
-                    transform2(i0, i1);
-                }
-                template <typename Float>
-                static void idit4(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
-                {
-                    transform2(r0, r1);
-                    transform2(i0, i1);
-                    iditSplit(r0, i0, r1, i1, r2, i2, r3, i3);
-                }
-                template <typename Float>
-                static void difSplit(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
-                {
-                    transform2(r0, r2);
-                    transform2(i0, i2);
-                    transform2(r1, r3);
-                    transform2(i1, i3);
-                    trans2MulNegI(r2, i2, r3, i3);
-                }
-                template <typename Float>
-                static void iditSplit(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
-                {
-                    transform2(r2, r3);
-                    transform2(i2, i3);
-                    transform2(r0, r2);
-                    transform2(i0, i2);
-                    trans2MulI(r1, i1, r3, i3);
-                }
-            };
-            struct FFTAVX : public FFT
+            // c1 = c1 * (-i)
+            // trans2(c0, c1)
+            template <typename Float>
+            inline void trans2MulNegI(Float &r0, Float &i0, Float &r1, Float &i1)
+            {
+                // (r1,i1) * (-i) = (i1,-r1)
+                // outr0 = r0 + i1
+                // outi0 = i0 - r1
+                // outr1 = r0 - i1
+                // outi1 = i0 + r1
+                auto temp = r1;
+                r1 = r0 - i1;
+                r0 = r0 + i1;
+                i1 = i0 + temp;
+                i0 = i0 - temp;
+            }
+            template <typename Float>
+            inline void difSplit(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
+            {
+                transform2(r0, r2);
+                transform2(i0, i2);
+                transform2(r1, r3);
+                transform2(i1, i3);
+                trans2MulNegI(r2, i2, r3, i3);
+            }
+            template <typename Float>
+            inline void iditSplit(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
+            {
+                transform2(r2, r3);
+                transform2(i2, i3);
+                transform2(r0, r2);
+                transform2(i0, i2);
+                trans2MulI(r1, i1, r3, i3);
+            }
+            template <typename Float>
+            inline void dif4(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
+            {
+                difSplit(r0, i0, r1, i1, r2, i2, r3, i3);
+                transform2(r0, r1);
+                transform2(i0, i1);
+            }
+            template <typename Float>
+            inline void idit4(Float &r0, Float &i0, Float &r1, Float &i1, Float &r2, Float &i2, Float &r3, Float &i3)
+            {
+                transform2(r0, r1);
+                transform2(i0, i1);
+                iditSplit(r0, i0, r1, i1, r2, i2, r3, i3);
+            }
+            struct FFTAVX
             {
                 static constexpr int LOG_SHORT = 12, LOG_MID = 16, LOG_MAX = 23, LOG_CACHE = 8;
                 static constexpr size_t SHORT_LEN = size_t(1) << LOG_SHORT, MID_LEN = size_t(1) << LOG_MID, MAX_LEN = size_t(1) << LOG_MAX;
