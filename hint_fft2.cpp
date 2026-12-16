@@ -1437,7 +1437,7 @@ namespace hint
                 }
 
                 // 移入 FFT 类内，复用成员 table，避免每次重新构造 BinRevTableC2HP
-                inline void real_dot_binrev2(Float in_out[], const Float in[], size_t float_len)
+                inline void realDotBinrev2(Float in_out[], const Float in[], size_t float_len)
                 {
                     assert(is_2pow(float_len) && float_len >= 16);
                     Float inv = Float(1) / float_len;
@@ -1456,7 +1456,7 @@ namespace hint
                     }
                 }
 
-                inline void real_dot_binrev2_truncate(Float in_out[], const Float in[], size_t float_len, size_t conv_len)
+                inline void realDotDinrev2Truncate(Float in_out[], const Float in[], size_t float_len, size_t conv_len)
                 {
                     assert(is_2pow(float_len) && float_len >= 16);
                     assert(conv_len <= float_len && conv_len > float_len / 2 && conv_len % 4 == 0);
@@ -1478,7 +1478,7 @@ namespace hint
                     }
                 }
 
-                inline void real_conv(Float *in_out1, Float *in2, size_t float_len)
+                inline void realConv(Float *in_out1, Float *in2, size_t float_len)
                 {
                     assert(is_2pow(float_len) && float_len >= 16);
                     assert(float_len <= FFT_MAX_LEN * 2);
@@ -1487,11 +1487,11 @@ namespace hint
                     {
                         dif<true>(in2, float_len);
                     }
-                    real_dot_binrev2(in_out1, in2, float_len);
+                    realDotBinrev2(in_out1, in2, float_len);
                     idit<true>(in_out1, float_len);
                 }
 
-                inline void real_conv_truncate(Float *in_out1, Float *in2, size_t float_len, size_t conv_len)
+                inline void realConvTruncate(Float *in_out1, Float *in2, size_t float_len, size_t conv_len)
                 {
                     assert(is_2pow(float_len) && float_len >= 16);
                     assert(float_len <= FFT_MAX_LEN * 2);
@@ -1512,7 +1512,7 @@ namespace hint
                     }
                     if (conv_len == float_len)
                     {
-                        real_conv(in_out1, in2, float_len);
+                        realConv(in_out1, in2, float_len);
                         return;
                     }
                     expand(float_len);
@@ -1521,7 +1521,7 @@ namespace hint
                     {
                         difTruncateRealTop<true>(in2, float_len, conv_len);
                     }
-                    real_dot_binrev2_truncate(in_out1, in2, float_len, conv_len);
+                    realDotDinrev2Truncate(in_out1, in2, float_len, conv_len);
                     iditTruncateTop<true>(in_out1, float_len, conv_len);
                     const size_t half = float_len / 2;
                     if (valid_len > half && conv_len > valid_len)
@@ -1535,7 +1535,7 @@ namespace hint
                 // O(1) 额外内存的去均值截断实数卷积（无需 pref_a / pref_b）
                 // f, g 不得与 buf_a, buf_b 重叠；out 允许直接复用 buf_a（out == buf_a）
                 template <bool ROUND_MEAN = false>
-                inline void real_conv_truncate_dc(const Float *f, size_t nf,
+                inline void realConvTruncateDC(const Float *f, size_t nf,
                                                   const Float *g, size_t ng,
                                                   Float *buf_a, Float *buf_b,
                                                   size_t float_len, Float *out)
@@ -1566,7 +1566,7 @@ namespace hint
 
                     if (f == g && nf == ng)
                     {
-                        real_conv_truncate(buf_a, buf_a, float_len, n_out);
+                        realConvTruncate(buf_a, buf_a, float_len, n_out);
 
                         const long double ma = mean_a, ma2 = ma * ma, two_ma = 2.0L * ma;
                         long double win_a = 0.0L;
@@ -1605,7 +1605,7 @@ namespace hint
                     }
                     fill_zero(buf_b + ng, buf_b + n_out);
 
-                    real_conv_truncate(buf_a, buf_b, float_len, n_out);
+                    realConvTruncate(buf_a, buf_b, float_len, n_out);
 
                     // O(1) 滑动窗口恢复直流分量（0 额外数组）
                     const long double ma = mean_a, mb = mean_b, mab = ma * mb;
@@ -2080,9 +2080,9 @@ namespace tft_test
         {
             fft_.expand(size_t(1) << 16);
             Suite s_tail("difTruncateTail", 1e-11);
-            Suite s_dot("real_dot_binrev2_truncate", 1e-11);
-            Suite s_trunc("real_conv_truncate (e2e+sq)", 1e-10);
-            Suite s_dc("real_conv_truncate_dc (e2e)", 1e-10);
+            Suite s_dot("realDotDinrev2Truncate", 1e-11);
+            Suite s_trunc("realConvTruncate (e2e+sq)", 1e-10);
+            Suite s_dc("realConvTruncateDC (e2e)", 1e-10);
 
             for (size_t n : {size_t(8), size_t(16), size_t(32), size_t(64),
                              size_t(128), size_t(256), size_t(1024)})
@@ -2100,14 +2100,14 @@ namespace tft_test
                         fft_.template dif<true>(a.data(), n);
                         fft_.template dif<true>(b.data(), n);
                         auto ref_a = a, ta = a, tb = b;
-                        fft_.real_dot_binrev2(ref_a.data(), b.data(), n);
+                        fft_.realDotBinrev2(ref_a.data(), b.data(), n);
                         if (v < n * 3 / 4)
                         {
                             const size_t gap_end = n - (v - n / 2);
                             std::fill(ta.begin() + v, ta.begin() + gap_end, QNAN);
                             std::fill(tb.begin() + v, tb.begin() + gap_end, QNAN);
                         }
-                        fft_.real_dot_binrev2_truncate(ta.data(), tb.data(), n, v);
+                        fft_.realDotDinrev2Truncate(ta.data(), tb.data(), n, v);
                         s_dot.check(rel_err(ta.data(), ref_a.data(), v));
                     }
                 }
@@ -2132,24 +2132,24 @@ namespace tft_test
                 fill_zero(bA.data() + nA, bA.data() + n_out);
                 if (eq)
                 {
-                    fft_.real_conv_truncate(bA.data(), bA.data(), flen, n_out);
+                    fft_.realConvTruncate(bA.data(), bA.data(), flen, n_out);
                 }
                 else
                 {
                     std::copy(b.begin(), b.end(), bB.begin());
                     fill_zero(bB.data() + nB, bB.data() + n_out);
-                    fft_.real_conv_truncate(bA.data(), bB.data(), flen, n_out);
+                    fft_.realConvTruncate(bA.data(), bB.data(), flen, n_out);
                 }
                 s_trunc.check(rel_err(bA.data(), ref.data(), n_out));
 
                 // 算法 2：real_conv_truncate_dc（原地 out == bA）
                 const double *pg = eq ? a.data() : b.data();
                 bA.assign(flen, QNAN), bB.assign(flen, QNAN);
-                fft_.template real_conv_truncate_dc<false>(a.data(), nA, pg, nB, bA.data(), bB.data(), flen, bA.data());
+                fft_.template realConvTruncateDC<false>(a.data(), nA, pg, nB, bA.data(), bB.data(), flen, bA.data());
                 s_dc.check(rel_err(bA.data(), ref.data(), n_out));
 
                 bA.assign(flen, QNAN), bB.assign(flen, QNAN);
-                fft_.template real_conv_truncate_dc<true>(a.data(), nA, pg, nB, bA.data(), bB.data(), flen, bA.data());
+                fft_.template realConvTruncateDC<true>(a.data(), nA, pg, nB, bA.data(), bB.data(), flen, bA.data());
                 s_dc.check(rel_err(bA.data(), ref.data(), n_out));
             }
 
@@ -2175,7 +2175,7 @@ namespace tft_test
                 fill_zero(bA.data() + f.size(), bA.data() + N);
                 std::memcpy(bB.data(), g.data(), g.size() * sizeof(double));
                 fill_zero(bB.data() + g.size(), bB.data() + N);
-                fft_.real_conv(bA.data(), bB.data(), N);
+                fft_.realConv(bA.data(), bB.data(), N);
                 std::memcpy(oF.data(), bA.data(), n_out * sizeof(double));
                 return oF[0];
             };
@@ -2185,13 +2185,13 @@ namespace tft_test
                 fill_zero(bA.data() + f.size(), bA.data() + n_out);
                 std::memcpy(bB.data(), g.data(), g.size() * sizeof(double));
                 fill_zero(bB.data() + g.size(), bB.data() + n_out);
-                fft_.real_conv_truncate(bA.data(), bB.data(), N, n_out);
+                fft_.realConvTruncate(bA.data(), bB.data(), N, n_out);
                 std::memcpy(oT.data(), bA.data(), n_out * sizeof(double));
                 return oT[0];
             };
             auto run_dc = [&](const std::vector<double> &f, const std::vector<double> &g) -> double
             {
-                fft_.template real_conv_truncate_dc<false>(
+                fft_.template realConvTruncateDC<false>(
                     f.data(), f.size(), g.data(), g.size(), bA.data(), bB.data(), N, oD.data());
                 return oD[0];
             };
@@ -2251,7 +2251,7 @@ namespace tft_test
 
         bool run() override
         {
-            std::printf("=== [Stage 3/3] Error Comparison: real_conv vs real_conv_truncate vs real_conv_truncate_dc ===\n");
+            std::printf("=== [Stage 3/3] Error Comparison: realConv vs realConvTruncate vs realConvTruncateDC ===\n");
             constexpr size_t MAX_N = size_t(1) << 23;
             fft_.expand(MAX_N);
 
@@ -2350,13 +2350,13 @@ namespace tft_test
                     fill_zero(bA.data() + nf, bA.data() + N);
                     if (sq)
                     {
-                        fft_.real_conv(bA.data(), bA.data(), N);
+                        fft_.realConv(bA.data(), bA.data(), N);
                     }
                     else
                     {
                         std::memcpy(bB.data(), pg, ng * sizeof(double));
                         fill_zero(bB.data() + ng, bB.data() + N);
-                        fft_.real_conv(bA.data(), bB.data(), N);
+                        fft_.realConv(bA.data(), bB.data(), N);
                     }
                     std::memcpy(refF.data(), bA.data(), n_out * sizeof(double));
 
@@ -2366,21 +2366,21 @@ namespace tft_test
                     std::fill(bA.begin() + n_out, bA.begin() + N, QNAN);
                     if (sq)
                     {
-                        fft_.real_conv_truncate(bA.data(), bA.data(), N, n_out);
+                        fft_.realConvTruncate(bA.data(), bA.data(), N, n_out);
                     }
                     else
                     {
                         std::memcpy(bB.data(), pg, ng * sizeof(double));
                         fill_zero(bB.data() + ng, bB.data() + n_out);
                         std::fill(bB.begin() + n_out, bB.begin() + N, QNAN);
-                        fft_.real_conv_truncate(bA.data(), bB.data(), N, n_out);
+                        fft_.realConvTruncate(bA.data(), bB.data(), N, n_out);
                     }
                     std::memcpy(outT.data(), bA.data(), n_out * sizeof(double));
 
                     // 3) DC 原地输出（全表填 NaN）
                     std::fill(bA.begin(), bA.begin() + N, QNAN);
                     std::fill(bB.begin(), bB.begin() + N, QNAN);
-                    fft_.template real_conv_truncate_dc<true>(f.data(), nf, pg, ng, bA.data(), bB.data(), N, bA.data());
+                    fft_.template realConvTruncateDC<true>(f.data(), nf, pg, ng, bA.data(), bB.data(), N, bA.data());
 
                     // 4) 误差统计
                     ErrStats sF, sT, sDC;
