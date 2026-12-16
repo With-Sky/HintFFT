@@ -1458,7 +1458,7 @@ namespace hint
                 assert(is_2pow(float_len) && float_len >= 16);
                 assert(float_len <= FFT_MAX_LEN * 2);
                 assert(conv_len > 0 && conv_len <= float_len);
-                conv_len = (conv_len + 3) / 4 * 4;
+                size_t valid_len = conv_len;
                 if (conv_len <= float_len / 2)
                 {
                     float_len = std::max<size_t>(16, int_ceil2(conv_len));
@@ -1467,6 +1467,13 @@ namespace hint
                 {
                     real_conv(in_out1, in2, float_len);
                     return;
+                }
+                const size_t block = std::max<size_t>(4, float_len / 4); // 冗余
+                conv_len = std::min(((conv_len + block - 1) / block) * block, float_len);
+                fill_zero(in_out1 + valid_len, in_out1 + conv_len);
+                if (in_out1 != in2)
+                {
+                    fill_zero(in2 + valid_len, in2 + conv_len);
                 }
                 static FFT<Float> fft;
                 fft.expand(float_len);
@@ -1479,7 +1486,6 @@ namespace hint
                 fft.template iditTruncateTop<true>(in_out1, float_len, conv_len);
             }
         }
-
     }
 }
 
@@ -2323,6 +2329,399 @@ namespace tft_test
         title << "=== [3/3] Real Conv Benchmark (N = 2^21 reals, " << BATCHES << "x" << REPS << " interleaved) ===";
         print_bench_table(title.str(), "RealFull_med", "RealTFT_med", results);
     }
+    // 10. 系数 <= 10000 的大规模实数卷积误差测试（N = 2^20 .. 2^23）
+    struct ConvErrorStats
+    {
+        double max_abs_err = 0.0;
+        double max_rel_err = 0.0;
+        int64_t max_int_err = 0;
+
+        // 记录最坏误差现场
+        bool has_worst = false;
+        bool worst_is_nonfinite = false;
+        size_t worst_N = 0;
+        size_t worst_n_out = 0;
+        size_t worst_idx = 0;
+        double worst_actual = 0.0;
+        double worst_expected = 0.0;
+
+        // 按偏差严重程度统计错误类型
+        size_t err_nan_inf = 0; // NaN / Inf / 溢出
+        size_t err_int_1 = 0;   // |Δ| == 1（舍入边界翻转）
+        size_t err_int_2 = 0;   // |Δ| == 2（轻度放大）
+        size_t err_int_ge3 = 0; // |Δ| >= 3（严重失真）
+
+        // 按算法归属统计错误类型（有精确真值时使用）
+        size_t err_trunc_only = 0;
+        size_t err_full_only = 0;
+        size_t err_both = 0;
+
+        size_t total_trunc_wrong() const
+        {
+            return err_nan_inf + err_int_1 + err_int_2 + err_int_ge3;
+        }
+
+        void record_point(size_t N, size_t n_out, size_t idx, double actual, double expected, int64_t expected_i64)
+        {
+            if (!std::isfinite(actual) || std::abs(actual) > 9.0e18)
+            {
+                ++err_nan_inf;
+                if (!worst_is_nonfinite)
+                {
+                    has_worst = true;
+                    worst_is_nonfinite = true;
+                    worst_N = N;
+                    worst_n_out = n_out;
+                    worst_idx = idx;
+                    worst_actual = actual;
+                    worst_expected = expected;
+                    max_abs_err = std::numeric_limits<double>::quiet_NaN();
+                }
+                return;
+            }
+
+            const double abs_err = std::abs(actual - expected);
+            if (!worst_is_nonfinite && (!has_worst || abs_err > max_abs_err))
+            {
+                has_worst = true;
+                max_abs_err = abs_err;
+                worst_N = N;
+                worst_n_out = n_out;
+                worst_idx = idx;
+                worst_actual = actual;
+                worst_expected = expected;
+            }
+
+            const int64_t actual_i64 = static_cast<int64_t>(std::llround(actual));
+            const int64_t adiff = (actual_i64 >= expected_i64)
+                                      ? (actual_i64 - expected_i64)
+                                      : (expected_i64 - actual_i64);
+            if (adiff > max_int_err)
+            {
+                max_int_err = adiff;
+            }
+            if (adiff == 1)
+            {
+                ++err_int_1;
+            }
+            else if (adiff == 2)
+            {
+                ++err_int_2;
+            }
+            else if (adiff >= 3)
+            {
+                ++err_int_ge3;
+            }
+        }
+
+        void merge(const ConvErrorStats &o)
+        {
+            err_nan_inf += o.err_nan_inf;
+            err_int_1 += o.err_int_1;
+            err_int_2 += o.err_int_2;
+            err_int_ge3 += o.err_int_ge3;
+            err_trunc_only += o.err_trunc_only;
+            err_full_only += o.err_full_only;
+            err_both += o.err_both;
+            max_int_err = std::max(max_int_err, o.max_int_err);
+
+            if (std::isnan(o.max_rel_err))
+            {
+                max_rel_err = o.max_rel_err;
+            }
+            else if (!std::isnan(max_rel_err))
+            {
+                max_rel_err = std::max(max_rel_err, o.max_rel_err);
+            }
+
+            if (o.worst_is_nonfinite)
+            {
+                if (!worst_is_nonfinite)
+                {
+                    has_worst = true;
+                    worst_is_nonfinite = true;
+                    max_abs_err = o.max_abs_err;
+                    worst_N = o.worst_N;
+                    worst_n_out = o.worst_n_out;
+                    worst_idx = o.worst_idx;
+                    worst_actual = o.worst_actual;
+                    worst_expected = o.worst_expected;
+                }
+            }
+            else if (!worst_is_nonfinite && o.has_worst && (!has_worst || o.max_abs_err > max_abs_err))
+            {
+                has_worst = true;
+                max_abs_err = o.max_abs_err;
+                worst_N = o.worst_N;
+                worst_n_out = o.worst_n_out;
+                worst_idx = o.worst_idx;
+                worst_actual = o.worst_actual;
+                worst_expected = o.worst_expected;
+            }
+        }
+    };
+
+    inline void print_error_summary(const char *title, const ConvErrorStats &s, bool show_algo_split)
+    {
+        std::cout << "\n[" << title << " - Global Max Error & Error Type Summary]\n";
+        std::cout << "  MaxAbsErr   : " << std::scientific << std::setprecision(4) << s.max_abs_err;
+        if (s.has_worst)
+        {
+            std::cout << "  (at N=" << s.worst_N << ", n_out=" << s.worst_n_out << ", idx=" << s.worst_idx
+                      << ", actual=" << std::fixed << std::setprecision(4) << s.worst_actual
+                      << ", expected=" << s.worst_expected << ")";
+        }
+        std::cout << "\n";
+        std::cout << "  MaxRelErr   : " << std::scientific << std::setprecision(4) << s.max_rel_err << "\n";
+        std::cout << "  MaxIntErr   : " << s.max_int_err << "\n";
+        std::cout << "  Error Types : Total=" << s.total_trunc_wrong()
+                  << " | NaN/Inf=" << s.err_nan_inf
+                  << " | |d|=1: " << s.err_int_1
+                  << " | |d|=2: " << s.err_int_2
+                  << " | |d|>=3: " << s.err_int_ge3 << "\n";
+        if (show_algo_split)
+        {
+            std::cout << "  Algo Split  : TruncOnly=" << s.err_trunc_only
+                      << " | FullOnly=" << s.err_full_only
+                      << " | BothWrong=" << s.err_both << "\n";
+        }
+        std::cout << "\n";
+    }
+
+    // 10. 系数 <= 10000 的大规模实数卷积误差测试（N = 2^20 .. 2^23），打印最大误差并统计各类错误数量
+    void test_real_conv_int10000_error()
+    {
+        constexpr size_t MAX_N = size_t(1) << 23;
+        const double nan_val = std::numeric_limits<double>::quiet_NaN();
+
+        std::vector<double> buf_a(MAX_N);
+        std::vector<double> buf_b(MAX_N);
+        std::vector<double> ref_full(MAX_N);
+        std::vector<double> f, g;
+        f.reserve(MAX_N / 2);
+        g.reserve(MAX_N / 2);
+
+        std::mt19937_64 rng(20261216ULL);
+        std::uniform_int_distribution<int> dist(0, 10000);
+
+        auto run_pair = [&](size_t N, size_t n_out, size_t nf, size_t ng)
+        {
+            // 1) 基准：完整长度 real_conv
+            std::memcpy(buf_a.data(), f.data(), nf * sizeof(double));
+            fill_zero(buf_a.data() + nf, buf_a.data() + N);
+            std::memcpy(buf_b.data(), g.data(), ng * sizeof(double));
+            fill_zero(buf_b.data() + ng, buf_b.data() + N);
+            hint::transform::fft::real_conv(buf_a.data(), buf_b.data(), N);
+            std::memcpy(ref_full.data(), buf_a.data(), n_out * sizeof(double));
+
+            // 2) 待测：截断 real_conv_truncate（[n_out, N) 填 NaN 验证绝不误读）
+            std::memcpy(buf_a.data(), f.data(), nf * sizeof(double));
+            fill_zero(buf_a.data() + nf, buf_a.data() + n_out);
+            std::fill(buf_a.begin() + n_out, buf_a.begin() + N, nan_val);
+
+            std::memcpy(buf_b.data(), g.data(), ng * sizeof(double));
+            fill_zero(buf_b.data() + ng, buf_b.data() + n_out);
+            std::fill(buf_b.begin() + n_out, buf_b.begin() + N, nan_val);
+
+            hint::transform::fft::real_conv_truncate(buf_a.data(), buf_b.data(), N, n_out);
+        };
+
+        // ======================== Test 1/2: 随机整数系数 [0, 10000] ========================
+        std::cout << "=== [Error Test 1/2] Random Integer Coeffs in [0, 10000], N = 2^20 .. 2^23 ===\n";
+        std::cout << std::left
+                  << std::setw(7) << "N"
+                  << std::setw(10) << "n_out"
+                  << std::setw(8) << "t/N"
+                  << std::setw(12) << "MaxAbsDiff"
+                  << std::setw(11) << "RelErr"
+                  << std::setw(10) << "MaxIntErr"
+                  << std::setw(9) << "NaN/Inf"
+                  << std::setw(9) << "|d|=1"
+                  << std::setw(9) << "|d|=2"
+                  << std::setw(9) << "|d|>=3"
+                  << "\n"
+                  << std::string(94, '-') << "\n";
+
+        ConvErrorStats global_rand;
+        for (int log_n = 20; log_n <= 23; ++log_n)
+        {
+            const size_t N = size_t(1) << log_n;
+            const size_t HALF = N >> 1;
+            const std::vector<size_t> test_points = {
+                HALF + 1,
+                HALF + 64,
+                HALF + (HALF / 4),
+                HALF + (HALF / 2),
+                HALF + (HALF * 3) / 4,
+                N - 4};
+
+            for (size_t n_out : test_points)
+            {
+                const size_t nf = (n_out + 1) / 2;
+                const size_t ng = n_out + 1 - nf;
+                f.resize(nf);
+                g.resize(ng);
+                for (size_t i = 0; i < nf; ++i)
+                {
+                    f[i] = static_cast<double>(dist(rng));
+                }
+                for (size_t i = 0; i < ng; ++i)
+                {
+                    g[i] = static_cast<double>(dist(rng));
+                }
+
+                run_pair(N, n_out, nf, ng);
+
+                ConvErrorStats st;
+                double max_ref = 0.0;
+                for (size_t i = 0; i < n_out; ++i)
+                {
+                    const double v_full = ref_full[i];
+                    const double v_trunc = buf_a[i];
+                    max_ref = std::max(max_ref, std::abs(v_full));
+                    const int64_t ref_i64 = std::isfinite(v_full) ? static_cast<int64_t>(std::llround(v_full)) : 0;
+                    st.record_point(N, n_out, i, v_trunc, v_full, ref_i64);
+                }
+                st.max_rel_err = st.worst_is_nonfinite
+                                     ? nan_val
+                                     : ((max_ref > 0.0) ? (st.max_abs_err / max_ref) : st.max_abs_err);
+                global_rand.merge(st);
+
+                std::string n_label = "2^" + std::to_string(log_n);
+                std::cout << std::left
+                          << std::setw(7) << n_label
+                          << std::setw(10) << n_out
+                          << std::fixed << std::setprecision(4) << std::setw(8) << (static_cast<double>(n_out) / N)
+                          << std::scientific << std::setprecision(2)
+                          << std::setw(12) << st.max_abs_err
+                          << std::setw(11) << st.max_rel_err
+                          << std::setw(10) << st.max_int_err
+                          << std::setw(9) << st.err_nan_inf
+                          << std::setw(9) << st.err_int_1
+                          << std::setw(9) << st.err_int_2
+                          << std::setw(9) << st.err_int_ge3
+                          << "\n";
+            }
+        }
+        print_error_summary("Test 1/2 Random [0,10000]", global_rand, false);
+
+        // ======================== Test 2/2: 极值全 10000 vs 精确解析真值 ========================
+        std::cout << "=== [Error Test 2/2] Worst-Case All-10000 Coeffs vs Exact Ground Truth ===\n";
+        std::cout << std::left
+                  << std::setw(7) << "N"
+                  << std::setw(10) << "n_out"
+                  << std::setw(12) << "FullMaxErr"
+                  << std::setw(12) << "TruncMaxErr"
+                  << std::setw(10) << "MaxIntErr"
+                  << std::setw(8) << "NaN/Inf"
+                  << std::setw(8) << "|d|=1"
+                  << std::setw(8) << "|d|=2"
+                  << std::setw(8) << "|d|>=3"
+                  << std::setw(10) << "TruncOnly"
+                  << std::setw(9) << "FullOnly"
+                  << std::setw(9) << "Both"
+                  << "\n"
+                  << std::string(111, '-') << "\n";
+
+        ConvErrorStats global_exact;
+        double global_full_max_err = 0.0;
+        for (int log_n = 20; log_n <= 23; ++log_n)
+        {
+            const size_t N = size_t(1) << log_n;
+            const size_t HALF = N >> 1;
+            for (size_t n_out : {HALF + 1, HALF + (HALF / 4), HALF + (HALF / 2), N - 4})
+            {
+                const size_t nf = (n_out + 1) / 2;
+                const size_t ng = n_out + 1 - nf;
+                f.assign(nf, 10000.0);
+                g.assign(ng, 10000.0);
+
+                run_pair(N, n_out, nf, ng);
+
+                ConvErrorStats st;
+                double full_max_err = 0.0;
+                double max_exact = 0.0;
+
+                for (size_t k = 0; k < n_out; ++k)
+                {
+                    const size_t lo = (k >= ng) ? (k - ng + 1) : 0;
+                    const size_t hi = std::min(k, nf - 1);
+                    const int64_t exact_i64 = static_cast<int64_t>(hi - lo + 1) * 100000000LL;
+                    const double exact_d = static_cast<double>(exact_i64);
+                    max_exact = std::max(max_exact, exact_d);
+
+                    const double v_full = ref_full[k];
+                    const double v_trunc = buf_a[k];
+
+                    bool full_wrong = false;
+                    if (!std::isfinite(v_full) || std::abs(v_full) > 9.0e18)
+                    {
+                        full_max_err = nan_val;
+                        full_wrong = true;
+                    }
+                    else
+                    {
+                        if (!std::isnan(full_max_err))
+                        {
+                            full_max_err = std::max(full_max_err, std::abs(v_full - exact_d));
+                        }
+                        full_wrong = (static_cast<int64_t>(std::llround(v_full)) != exact_i64);
+                    }
+
+                    const size_t prev_wrong = st.total_trunc_wrong();
+                    st.record_point(N, n_out, k, v_trunc, exact_d, exact_i64);
+                    const bool trunc_wrong = (st.total_trunc_wrong() > prev_wrong);
+
+                    if (trunc_wrong && full_wrong)
+                    {
+                        ++st.err_both;
+                    }
+                    else if (trunc_wrong)
+                    {
+                        ++st.err_trunc_only;
+                    }
+                    else if (full_wrong)
+                    {
+                        ++st.err_full_only;
+                    }
+                }
+
+                st.max_rel_err = st.worst_is_nonfinite
+                                     ? nan_val
+                                     : ((max_exact > 0.0) ? (st.max_abs_err / max_exact) : st.max_abs_err);
+                if (std::isnan(full_max_err))
+                {
+                    global_full_max_err = nan_val;
+                }
+                else if (!std::isnan(global_full_max_err))
+                {
+                    global_full_max_err = std::max(global_full_max_err, full_max_err);
+                }
+                global_exact.merge(st);
+
+                std::string n_label = "2^" + std::to_string(log_n);
+                std::cout << std::left
+                          << std::setw(7) << n_label
+                          << std::setw(10) << n_out
+                          << std::scientific << std::setprecision(2)
+                          << std::setw(12) << full_max_err
+                          << std::setw(12) << st.max_abs_err
+                          << std::setw(10) << st.max_int_err
+                          << std::setw(8) << st.err_nan_inf
+                          << std::setw(8) << st.err_int_1
+                          << std::setw(8) << st.err_int_2
+                          << std::setw(8) << st.err_int_ge3
+                          << std::setw(10) << st.err_trunc_only
+                          << std::setw(9) << st.err_full_only
+                          << std::setw(9) << st.err_both
+                          << "\n";
+            }
+        }
+
+        std::cout << "\n  [RealFull Global MaxExactErr] : "
+                  << std::scientific << std::setprecision(4) << global_full_max_err << "\n";
+        print_error_summary("Test 2/2 All-10000 Exact", global_exact, true);
+    }
 } // namespace tft_test
 
 #include "bind_cpu.hpp"
@@ -2340,6 +2739,7 @@ int main()
         }
         tft_test::run_bench_complex_L20_8seg(2);
         tft_test::run_bench_real_N21_8seg();
+        tft_test::test_real_conv_int10000_error();
         std::cout << "ALL DONE.\n";
     }
     catch (const std::exception &ex)
