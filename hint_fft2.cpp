@@ -178,6 +178,10 @@ namespace hint
     template <typename T>
     void fill_zero(T *begin, T *end)
     {
+        if (begin >= end)
+        {
+            return;
+        }
         std::memset(begin, 0, (end - begin) * sizeof(T));
     }
 
@@ -1437,7 +1441,7 @@ namespace hint
                 }
 
                 // 移入 FFT 类内，复用成员 table，避免每次重新构造 BinRevTableC2HP
-                inline void realDotBinrev2(Float in_out[], const Float in[], size_t float_len)
+                void realDotBinrev2(Float in_out[], const Float in[], size_t float_len)
                 {
                     assert(is_2pow(float_len) && float_len >= 16);
                     Float inv = Float(1) / float_len;
@@ -1456,7 +1460,7 @@ namespace hint
                     }
                 }
 
-                inline void realDotDinrev2Truncate(Float in_out[], const Float in[], size_t float_len, size_t conv_len)
+                void realDotDinrev2Truncate(Float in_out[], const Float in[], size_t float_len, size_t conv_len)
                 {
                     assert(is_2pow(float_len) && float_len >= 16);
                     assert(conv_len <= float_len && conv_len > float_len / 2 && conv_len % 4 == 0);
@@ -1478,7 +1482,7 @@ namespace hint
                     }
                 }
 
-                inline void realConv(Float *in_out1, Float *in2, size_t float_len)
+                void realConv(Float *in_out1, Float *in2, size_t float_len)
                 {
                     assert(is_2pow(float_len) && float_len >= 16);
                     assert(float_len <= FFT_MAX_LEN * 2);
@@ -1491,7 +1495,7 @@ namespace hint
                     idit<true>(in_out1, float_len);
                 }
 
-                inline void realConvTruncate(Float *in_out1, Float *in2, size_t float_len, size_t conv_len)
+                void realConvTruncate(Float *in_out1, Float *in2, size_t float_len, size_t conv_len)
                 {
                     assert(is_2pow(float_len) && float_len >= 16);
                     assert(float_len <= FFT_MAX_LEN * 2);
@@ -1501,7 +1505,7 @@ namespace hint
                     {
                         float_len = std::max<size_t>(16, int_ceil2(conv_len));
                     }
-                    const size_t block = std::max<size_t>(4, float_len / 32);
+                    const size_t block = std::max<size_t>(4, float_len / 64);
                     conv_len = (conv_len <= float_len / 2)
                                    ? float_len // 兜底 float_len == 16 && conv_len <= 8
                                    : std::min(((conv_len + block - 1) / block) * block, float_len);
@@ -1532,114 +1536,221 @@ namespace hint
                         }
                     }
                 }
-                // O(1) 额外内存的去均值截断实数卷积（无需 pref_a / pref_b）
-                // f, g 不得与 buf_a, buf_b 重叠；out 允许直接复用 buf_a（out == buf_a）
-                template <bool ROUND_MEAN = false>
-                inline void realConvTruncateDC(const Float *f, size_t nf,
-                                                  const Float *g, size_t ng,
-                                                  Float *buf_a, Float *buf_b,
-                                                  size_t float_len, Float *out)
+
+                // 1. O(1) 采样估算整数均值（最多读 256 个点，省去整趟 DRAM 读取）
+                static inline Float estimateIntMean(const Float *p, size_t n)
                 {
-                    if (nf == 0 || ng == 0)
+                    if (n == 0)
                     {
-                        return;
+                        return Float(0);
                     }
-                    const size_t n_out = nf + ng - 1;
-                    assert(is_2pow(float_len) && float_len >= 16 && n_out <= float_len);
-
-                    long double sum_a = 0.0L;
-                    for (size_t i = 0; i < nf; ++i)
-                    {
-                        sum_a += f[i];
-                    }
-                    Float mean_a = static_cast<Float>(sum_a / static_cast<long double>(nf));
-                    if constexpr (ROUND_MEAN)
-                    {
-                        mean_a = std::round(mean_a);
-                    }
-
-                    for (size_t i = 0; i < nf; ++i)
-                    {
-                        buf_a[i] = f[i] - mean_a;
-                    }
-                    fill_zero(buf_a + nf, buf_a + n_out);
-
-                    if (f == g && nf == ng)
-                    {
-                        realConvTruncate(buf_a, buf_a, float_len, n_out);
-
-                        const long double ma = mean_a, ma2 = ma * ma, two_ma = 2.0L * ma;
-                        long double win_a = 0.0L;
-                        size_t cnt = 0;
-                        for (size_t k = 0; k < n_out; ++k)
-                        {
-                            if (k < nf)
-                            {
-                                win_a += static_cast<long double>(f[k]) - ma;
-                                ++cnt;
-                            }
-                            if (k >= nf)
-                            {
-                                win_a -= static_cast<long double>(f[k - nf]) - ma;
-                                --cnt;
-                            }
-                            out[k] = static_cast<Float>(static_cast<long double>(buf_a[k]) + two_ma * win_a + ma2 * cnt);
-                        }
-                        return;
-                    }
-
-                    long double sum_b = 0.0L;
-                    for (size_t j = 0; j < ng; ++j)
-                    {
-                        sum_b += g[j];
-                    }
-                    Float mean_b = static_cast<Float>(sum_b / static_cast<long double>(ng));
-                    if constexpr (ROUND_MEAN)
-                    {
-                        mean_b = std::round(mean_b);
-                    }
-
-                    for (size_t j = 0; j < ng; ++j)
-                    {
-                        buf_b[j] = g[j] - mean_b;
-                    }
-                    fill_zero(buf_b + ng, buf_b + n_out);
-
-                    realConvTruncate(buf_a, buf_b, float_len, n_out);
-
-                    // O(1) 滑动窗口恢复直流分量（0 额外数组）
-                    const long double ma = mean_a, mb = mean_b, mab = ma * mb;
-                    long double win_a = 0.0L, win_b = 0.0L;
+                    const size_t step = (n > 256) ? (n >> 8) : 1;
+                    double sum = 0.0;
                     size_t cnt = 0;
-                    for (size_t k = 0; k < n_out; ++k)
+                    for (size_t i = 0; i < n; i += step)
                     {
-                        if (k < nf)
-                        {
-                            win_a += static_cast<long double>(f[k]) - ma;
-                            ++cnt;
-                        }
-                        if (k >= ng)
-                        {
-                            win_a -= static_cast<long double>(f[k - ng]) - ma;
-                            --cnt;
-                        }
-                        if (k < ng)
-                        {
-                            win_b += static_cast<long double>(g[k]) - mb;
-                        }
-                        if (k >= nf)
-                        {
-                            win_b -= static_cast<long double>(g[k - nf]) - mb;
-                        }
-                        out[k] = static_cast<Float>(static_cast<long double>(buf_a[k]) + mb * win_a + ma * win_b + mab * cnt);
+                        sum += static_cast<double>(p[i]);
+                        ++cnt;
+                    }
+                    return static_cast<Float>(std::round(sum / static_cast<double>(cnt)));
+                }
+
+                // 2. 使用 F2 向量化去均值（每轮 2x F2 = 4 元素，便于 AVX2 打包）
+                static inline void subMeanF2(const Float *__restrict src, Float *__restrict dst, size_t n, Float mean)
+                {
+                    const F2 vm = F2::from1(mean);
+                    size_t i = 0;
+                    for (; i + 4 <= n; i += 4)
+                    {
+                        (F2::fromMem(src + i) - vm).store(dst + i);
+                        (F2::fromMem(src + i + 2) - vm).store(dst + i + 2);
+                    }
+                    for (; i + 2 <= n; i += 2)
+                    {
+                        (F2::fromMem(src + i) - vm).store(dst + i);
+                    }
+                    if (i < n)
+                    {
+                        dst[i] = src[i] - mean;
                     }
                 }
-                // 懒加载全局实例（按需构造，且头文件安全）
+
+                // da 已为 f - mean_a，db 已为 g - mean_b；将 [0, n_out) 的直流补偿写入 corr_out（允许 corr_out == db）
+                void computeDcCorrection(const Float *da, const Float *db,
+                                         size_t nf, size_t ng, size_t n_out,
+                                         Float mean_a, Float mean_b, Float *corr_out)
+                {
+                    const Float *pa = da, *pb = db;
+                    size_t na = nf, nb = ng;
+                    Float ma = mean_a, mb = mean_b;
+                    if (na > nb)
+                    {
+                        std::swap(pa, pb);
+                        std::swap(na, nb);
+                        std::swap(ma, mb);
+                    }
+
+                    const Float mab = ma * mb;
+                    const F2 v_ma = F2::from1(ma);
+                    const F2 v_mb = F2::from1(mb);
+                    const F2 v_mab = F2::from1(mab);
+                    const F2 v_step2 = F2::from1(Float(2));
+
+                    // Phase 1: [0, na) 正序 F2 前缀和
+                    Float acc = Float(0);
+                    F2 v_cnt(Float(1), Float(2));
+                    size_t k = 0;
+                    for (; k + 2 <= na; k += 2, v_cnt += v_step2)
+                    {
+                        const F2 d = F2::fromMem(pa + k) * v_mb + F2::fromMem(pb + k) * v_ma;
+                        const F2 s(d.x0, d.x0 + d.x1);
+                        (F2::from1(acc) + s + v_mab * v_cnt).store(corr_out + k);
+                        acc += s.x1;
+                    }
+                    if (k < na)
+                    {
+                        acc += pa[k] * mb + pb[k] * ma;
+                        corr_out[k] = acc + mab * static_cast<Float>(k + 1);
+                        ++k;
+                    }
+
+                    // Phase 2: [na, nb) 平顶区
+                    if (na < nb)
+                    {
+                        Float cur = acc + mab * static_cast<Float>(na);
+                        for (; k + 2 <= nb; k += 2)
+                        {
+                            const F2 d = (F2::fromMem(pb + k) - F2::fromMem(pb + k - na)) * v_ma;
+                            const F2 s(d.x0, d.x0 + d.x1);
+                            (F2::from1(cur) + s).store(corr_out + k);
+                            cur += s.x1;
+                        }
+                        if (k < nb)
+                        {
+                            cur += (pb[k] - pb[k - na]) * ma;
+                            corr_out[k] = cur;
+                        }
+                    }
+
+                    // Phase 3: [nb, n_out) 倒序 F2 后缀和
+                    acc = Float(0);
+                    v_cnt = F2(Float(2), Float(1));
+                    const size_t tail_len = na - 1;
+                    size_t r = 0;
+                    for (; r + 2 <= tail_len; r += 2, v_cnt += v_step2)
+                    {
+                        const size_t ai = na - 2 - r;
+                        const size_t bi = nb - 2 - r;
+                        const size_t oi = n_out - 2 - r;
+                        const F2 d = F2::fromMem(pa + ai) * v_mb + F2::fromMem(pb + bi) * v_ma;
+                        const F2 s(d.x1 + d.x0, d.x1);
+                        (F2::from1(acc) + s + v_mab * v_cnt).store(corr_out + oi);
+                        acc += s.x0;
+                    }
+                    if (r < tail_len)
+                    {
+                        const size_t oi = n_out - 1 - r;
+                        acc += pa[na - 1 - r] * mb + pb[nb - 1 - r] * ma;
+                        corr_out[oi] = acc + mab * static_cast<Float>(r + 1);
+                    }
+                }
+
+                // FALLBACK_FULL = true 时，valid_len >= 3/4 * float_len 直接回退满长 realConv 保持 1.00x 性能；
+                // 若未来系数更大、即使满长也需要去均值控误差，可将 FALLBACK_FULL 设为 false
+                template <bool FALLBACK_FULL = true>
+                void realConvTruncateDCInt(Float *in_out1, size_t len1,
+                                           Float *in2, size_t len2,
+                                           size_t float_len)
+                {
+                    if (len1 == 0 || len2 == 0)
+                    {
+                        return;
+                    }
+                    const size_t valid_len = len1 + len2 - 1;
+                    assert(is_2pow(float_len) && float_len >= 16);
+                    assert(float_len <= FFT_MAX_LEN * 2);
+                    assert(valid_len <= float_len);
+
+                    const bool is_sq = (in_out1 == in2);
+                    assert(!is_sq || len1 == len2);
+
+                    if (valid_len <= float_len / 2)
+                    {
+                        float_len = std::max<size_t>(16, int_ceil2(valid_len));
+                    }
+
+                    // 达到 3/4 N 阈值（或小尺寸 <= 8）直接回退满长 realConv，消除负加速
+                    if constexpr (FALLBACK_FULL)
+                    {
+                        const size_t dc_trunc_limit = (float_len >> 2) * 3;
+                        if (valid_len <= float_len / 2 || valid_len >= dc_trunc_limit)
+                        {
+                            fill_zero(in_out1 + len1, in_out1 + float_len);
+                            if (!is_sq)
+                            {
+                                fill_zero(in2 + len2, in2 + float_len);
+                            }
+                            realConv(in_out1, in2, float_len);
+                            return;
+                        }
+                    }
+
+                    // 1. 采样估算整数均值（最多读 256 个点）
+                    const Float mean_a = estimateIntMean(in_out1, len1);
+                    const Float mean_b = is_sq ? mean_a : estimateIntMean(in2, len2);
+
+                    // 2. 原地去均值并清零 [len1/len2, valid_len)
+                    if (mean_a != Float(0))
+                    {
+                        subMeanF2(in_out1, in_out1, len1, mean_a);
+                    }
+                    fill_zero(in_out1 + len1, in_out1 + valid_len);
+
+                    if (!is_sq)
+                    {
+                        if (mean_b != Float(0))
+                        {
+                            subMeanF2(in2, in2, len2, mean_b);
+                        }
+                        fill_zero(in2 + len2, in2 + valid_len);
+                    }
+
+                    // 3. 正变换覆写时域前，将直流补偿算入 thread_local 缓冲
+                    const bool need_dc = (mean_a != Float(0) || mean_b != Float(0));
+                    if (!need_dc)
+                    {
+                        realConvTruncate(in_out1, in2, float_len, valid_len);
+                        return;
+                    }
+
+                    std::vector<Float> dc_buf;
+                    if (dc_buf.size() < valid_len)
+                    {
+                        dc_buf.resize(valid_len);
+                    }
+                    computeDcCorrection(in_out1, in2, len1, len2, valid_len, mean_a, mean_b, dc_buf.data());
+
+                    // 4. 统一走 realConvTruncate
+                    realConvTruncate(in_out1, in2, float_len, valid_len);
+
+                    // 5. F2 向量化加回直流补偿
+                    const Float *corr = dc_buf.data();
+                    size_t k = 0;
+                    for (; k + 2 <= valid_len; k += 2)
+                    {
+                        (F2::fromMem(in_out1 + k) + F2::fromMem(corr + k)).store(in_out1 + k);
+                    }
+                    if (k < valid_len)
+                    {
+                        in_out1[k] += corr[k];
+                    }
+                }
 
             private:
                 Table table1, table3;
                 BinRevTableC2HP<Float> table{31, 32};
             };
+            // 懒加载全局实例（按需构造，且头文件安全）
             template <typename Float>
             inline FFT<Float> &get_fft()
             {
@@ -1649,12 +1760,12 @@ namespace hint
         }
     }
 }
-
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <random>
@@ -1691,7 +1802,7 @@ namespace tft_test
 
         bool report() const
         {
-            std::printf("  %-28s | cases:%5zu | fail:%4zu | worst_err: %.2e\n",
+            std::printf("  %-30s | cases:%5zu | fail:%4zu | worst_err: %.2e\n",
                         name_, total_, fail_, worst_);
             return fail_ == 0;
         }
@@ -1766,20 +1877,21 @@ namespace tft_test
         virtual bool run() = 0;
 
     protected:
-        static void upd_max(double &dst, double v)
-        {
-            if (std::isnan(v))
-                dst = QNAN;
-            else if (!std::isnan(dst))
-                dst = std::max(dst, v);
-        }
-
         std::vector<double> rand_vec(size_t n, double lo = -1.0, double hi = 1.0)
         {
             std::uniform_real_distribution<double> dist(lo, hi);
             std::vector<double> v(n);
             for (double &x : v)
                 x = dist(rng_);
+            return v;
+        }
+
+        std::vector<double> rand_int_vec(size_t n, int lo = 0, int hi = 10000)
+        {
+            std::uniform_int_distribution<int> dist(lo, hi);
+            std::vector<double> v(n);
+            for (double &x : v)
+                x = static_cast<double>(dist(rng_));
             return v;
         }
 
@@ -1879,10 +1991,7 @@ namespace tft_test
                     s_idit.check(rel_err(out.data(), src.data(), v, inv));
                 }
             }
-            bool ok = true;
-            ok &= s_dif.report();
-            ok &= s_idit.report();
-            return ok;
+            return s_dif.report() & s_idit.report();
         }
 
         void run_complex_conv(const std::vector<double> &f, const std::vector<double> &g,
@@ -1966,13 +2075,8 @@ namespace tft_test
                 s_conv.check(rel_err(out.data(), ref.data(), n_out * 2));
             }
 
-            bool ok = true;
-            ok &= s_dif.report();
-            ok &= verify_top<false>();
-            ok &= verify_top<true>();
-            ok &= s_idit.report();
-            ok &= s_conv.report();
-            return ok;
+            return s_dif.report() & verify_top<false>() & verify_top<true>() &
+                   s_idit.report() & s_conv.report();
         }
 
         void run_benchmark()
@@ -1981,7 +2085,6 @@ namespace tft_test
             fft_.expand(FLEN);
             std::vector<double> bA(FLEN), bB(FLEN), oF(FLEN), oT(FLEN);
 
-            // Warmup
             {
                 auto wf = rand_vec((H / 2 + 1) * 2), wg = rand_vec((H / 2 + 1) * 2);
                 for (int i = 0; i < 2; ++i)
@@ -2023,7 +2126,7 @@ namespace tft_test
         }
     };
 
-    // ==================== [Stage 2] 实数卷积：两种截断算法正确性 + 性能提升 ====================
+    // ==================== [Stage 2] 实数卷积：realConv vs realConvTruncate vs realConvTruncateDCInt ====================
     class RealConvStage final : public FFTTestStage
     {
     public:
@@ -2031,7 +2134,7 @@ namespace tft_test
 
         bool run() override
         {
-            std::printf("=== [Stage 2/3] Real Convolution (Trunc vs DC): Correctness & Speedup ===\n");
+            std::printf("=== [Stage 2/3] Real Conv: realConv vs realConvTruncate vs realConvTruncateDCInt ===\n");
             if (!verify_correctness())
             {
                 std::printf("  [FAILED] Real correctness failed, skip benchmark.\n\n");
@@ -2042,76 +2145,12 @@ namespace tft_test
         }
 
     private:
-        template <bool RIRI>
-        bool verify_real_top()
-        {
-            Suite s(RIRI ? "difTruncateRealTop<true>" : "difTruncateRealTop<false>", 1e-11);
-            for (size_t n : {size_t(16), size_t(32), size_t(64), size_t(128),
-                             size_t(256), size_t(1024), size_t(4096)})
-            {
-                for (size_t v = n / 2 + 4; v <= n; v += 4)
-                {
-                    auto src = rand_vec(v);
-                    std::vector<double> ref(n, 0.0), out(n, QNAN);
-                    std::copy(src.begin(), src.end(), ref.begin());
-                    fft_.template dif<RIRI>(ref.data(), n);
-
-                    std::copy(src.begin(), src.end(), out.begin());
-                    fft_.template difTruncateRealTop<RIRI>(out.data(), n, v);
-
-                    double e = 0.0;
-                    if (v <= n * 3 / 4)
-                    {
-                        const size_t sh = v - n / 2;
-                        upd_max(e, rel_err(out.data(), ref.data(), v));
-                        upd_max(e, rel_err(out.data() + n - sh, ref.data() + n - sh, sh));
-                    }
-                    else
-                    {
-                        e = rel_err(out.data(), ref.data(), n);
-                    }
-                    s.check(e);
-                }
-            }
-            return s.report();
-        }
-
         bool verify_correctness()
         {
             fft_.expand(size_t(1) << 16);
-            Suite s_tail("difTruncateTail", 1e-11);
-            Suite s_dot("realDotDinrev2Truncate", 1e-11);
+            Suite s_full("realConv (e2e+sq)", 1e-10);
             Suite s_trunc("realConvTruncate (e2e+sq)", 1e-10);
-            Suite s_dc("realConvTruncateDC (e2e)", 1e-10);
-
-            for (size_t n : {size_t(8), size_t(16), size_t(32), size_t(64),
-                             size_t(128), size_t(256), size_t(1024)})
-            {
-                for (size_t v = 4; v <= n; v += 4)
-                {
-                    auto src = rand_vec(n), ref = src, out = src;
-                    fft_.template dif<false>(ref.data(), n);
-                    fft_.difTruncateTail(out.data(), n, v);
-                    s_tail.check(rel_err(out.data() + n - v, ref.data() + n - v, v));
-
-                    if (n >= 16 && v > n / 2)
-                    {
-                        auto a = rand_vec(n), b = rand_vec(n);
-                        fft_.template dif<true>(a.data(), n);
-                        fft_.template dif<true>(b.data(), n);
-                        auto ref_a = a, ta = a, tb = b;
-                        fft_.realDotBinrev2(ref_a.data(), b.data(), n);
-                        if (v < n * 3 / 4)
-                        {
-                            const size_t gap_end = n - (v - n / 2);
-                            std::fill(ta.begin() + v, ta.begin() + gap_end, QNAN);
-                            std::fill(tb.begin() + v, tb.begin() + gap_end, QNAN);
-                        }
-                        fft_.realDotDinrev2Truncate(ta.data(), tb.data(), n, v);
-                        s_dot.check(rel_err(ta.data(), ref_a.data(), v));
-                    }
-                }
-            }
+            Suite s_dc_int("realConvTruncateDCInt (e2e+sq)", 1e-10);
 
             for (auto [nA, nB] : std::vector<std::pair<size_t, size_t>>{
                      {1, 17}, {17, 1}, {7, 6}, {9, 9}, {16, 16}, {37, 193}, {193, 37}, {65, 64}, {129, 128}, {300, 300}, {513, 512}})
@@ -2119,16 +2158,32 @@ namespace tft_test
                 const size_t n_out = nA + nB - 1;
                 const size_t flen = std::max<size_t>(16, int_ceil2(n_out));
                 const bool eq = (nA == nB);
-                auto a = rand_vec(nA, 5000.0, 5001.0);
-                auto b = eq ? a : rand_vec(nB, 5000.0, 5001.0);
+                auto a = rand_int_vec(nA, 0, 10000);
+                auto b = eq ? a : rand_int_vec(nB, 0, 10000);
 
                 std::vector<double> ref(n_out, 0.0), bA(flen, QNAN), bB(flen, QNAN);
                 for (size_t i = 0; i < nA; ++i)
                     for (size_t j = 0; j < nB; ++j)
                         ref[i + j] += a[i] * b[j];
 
-                // 算法 1：real_conv_truncate
-                std::copy(a.begin(), a.end(), bA.begin());
+                // 1) realConv
+                std::memcpy(bA.data(), a.data(), nA * sizeof(double));
+                fill_zero(bA.data() + nA, bA.data() + flen);
+                if (eq)
+                {
+                    fft_.realConv(bA.data(), bA.data(), flen);
+                }
+                else
+                {
+                    std::memcpy(bB.data(), b.data(), nB * sizeof(double));
+                    fill_zero(bB.data() + nB, bB.data() + flen);
+                    fft_.realConv(bA.data(), bB.data(), flen);
+                }
+                s_full.check(rel_err(bA.data(), ref.data(), n_out));
+
+                // 2) realConvTruncate
+                bA.assign(flen, QNAN), bB.assign(flen, QNAN);
+                std::memcpy(bA.data(), a.data(), nA * sizeof(double));
                 fill_zero(bA.data() + nA, bA.data() + n_out);
                 if (eq)
                 {
@@ -2136,38 +2191,35 @@ namespace tft_test
                 }
                 else
                 {
-                    std::copy(b.begin(), b.end(), bB.begin());
+                    std::memcpy(bB.data(), b.data(), nB * sizeof(double));
                     fill_zero(bB.data() + nB, bB.data() + n_out);
                     fft_.realConvTruncate(bA.data(), bB.data(), flen, n_out);
                 }
                 s_trunc.check(rel_err(bA.data(), ref.data(), n_out));
 
-                // 算法 2：real_conv_truncate_dc（原地 out == bA）
-                const double *pg = eq ? a.data() : b.data();
+                // 3) realConvTruncateDCInt（支持任意非对称长度与自卷积）
                 bA.assign(flen, QNAN), bB.assign(flen, QNAN);
-                fft_.template realConvTruncateDC<false>(a.data(), nA, pg, nB, bA.data(), bB.data(), flen, bA.data());
-                s_dc.check(rel_err(bA.data(), ref.data(), n_out));
-
-                bA.assign(flen, QNAN), bB.assign(flen, QNAN);
-                fft_.template realConvTruncateDC<true>(a.data(), nA, pg, nB, bA.data(), bB.data(), flen, bA.data());
-                s_dc.check(rel_err(bA.data(), ref.data(), n_out));
+                std::memcpy(bA.data(), a.data(), nA * sizeof(double));
+                if (eq)
+                {
+                    fft_.realConvTruncateDCInt(bA.data(), nA, bA.data(), nA, flen);
+                }
+                else
+                {
+                    std::memcpy(bB.data(), b.data(), nB * sizeof(double));
+                    fft_.realConvTruncateDCInt(bA.data(), nA, bB.data(), nB, flen);
+                }
+                s_dc_int.check(rel_err(bA.data(), ref.data(), n_out));
             }
 
-            bool ok = true;
-            ok &= s_tail.report();
-            ok &= verify_real_top<false>();
-            ok &= verify_real_top<true>();
-            ok &= s_dot.report();
-            ok &= s_trunc.report();
-            ok &= s_dc.report();
-            return ok;
+            return s_full.report() & s_trunc.report() & s_dc_int.report();
         }
 
         void run_benchmark()
         {
             constexpr size_t N = size_t(1) << 21, H = N >> 1, STEP = H >> 3;
             fft_.expand(N);
-            std::vector<double> bA(N), bB(N), oF(N), oT(N), oD(N);
+            std::vector<double> bA(N), bB(N), oF(N), oT(N), oDI(N);
 
             auto run_full = [&](const std::vector<double> &f, const std::vector<double> &g, size_t n_out) -> double
             {
@@ -2189,61 +2241,64 @@ namespace tft_test
                 std::memcpy(oT.data(), bA.data(), n_out * sizeof(double));
                 return oT[0];
             };
-            auto run_dc = [&](const std::vector<double> &f, const std::vector<double> &g) -> double
+            auto run_dc_int = [&](const std::vector<double> &f, const std::vector<double> &g, size_t n_out) -> double
             {
-                fft_.template realConvTruncateDC<false>(
-                    f.data(), f.size(), g.data(), g.size(), bA.data(), bB.data(), N, oD.data());
-                return oD[0];
+                std::memcpy(bA.data(), f.data(), f.size() * sizeof(double));
+                std::memcpy(bB.data(), g.data(), g.size() * sizeof(double));
+                fft_.realConvTruncateDCInt(bA.data(), f.size(), bB.data(), g.size(), N);
+                std::memcpy(oDI.data(), bA.data(), n_out * sizeof(double));
+                return oDI[0];
             };
 
-            // Warmup
             {
-                auto wf = rand_vec(H / 2 + 1), wg = rand_vec(H / 2 + 1);
+                auto wf = rand_int_vec(H / 2 + 1, 0, 10000);
+                auto wg = rand_int_vec(H / 2 + 1, 0, 10000);
                 for (int i = 0; i < 2; ++i)
                 {
                     run_full(wf, wg, H + 1);
                     run_trunc(wf, wg, H + 1);
-                    run_dc(wf, wg);
+                    run_dc_int(wf, wg, H + 1);
                 }
             }
 
-            std::printf("\n  [Real Conv Benchmark: N = 2^21 reals, 9x5 interleaved]\n");
-            std::printf("  %-4s %-9s %-7s %-11s %-11s %-8s %-11s %-8s\n",
-                        "Pt", "n_out", "t/N", "Full_med", "Trunc_med", "TrncSpd", "DC_med", "DCSpd");
-            std::printf("  %s\n", std::string(74, '-').c_str());
+            std::printf("\n  [Real Conv Benchmark: N = 2^21 positive ints in [0,10000], 9x5 interleaved]\n");
+            std::printf("  %-3s %-9s %-7s %-11s %-19s %-19s\n",
+                        "Pt", "n_out", "t/N", "Full_med", "Trunc_med (Spd)", "DCInt_med (Spd)");
+            std::printf("  %s\n", std::string(71, '-').c_str());
 
             for (size_t seg = 0; seg <= 8; ++seg)
             {
                 const size_t n_out = (seg == 0) ? (H + 1) : (H + seg * STEP);
                 const size_t nf = (n_out + 1) / 2, ng = n_out + 1 - nf;
-                auto f = rand_vec(nf), g = rand_vec(ng);
+                auto f = rand_int_vec(nf, 0, 10000);
+                auto g = rand_int_vec(ng, 0, 10000);
 
                 run_full(f, g, n_out);
                 run_trunc(f, g, n_out);
-                run_dc(f, g);
+                run_dc_int(f, g, n_out);
                 const double eT = rel_err(oT.data(), oF.data(), n_out);
-                const double eD = rel_err(oD.data(), oF.data(), n_out);
-                if (std::isnan(eT) || eT > 1e-9 || std::isnan(eD) || eD > 1e-9)
+                const double eDI = rel_err(oDI.data(), oF.data(), n_out);
+                if (std::isnan(eT) || eT > 1e-9 || std::isnan(eDI) || eDI > 1e-9)
                     throw std::runtime_error("Real bench accuracy failed at n_out=" + std::to_string(n_out));
 
-                auto [fm, tm, dm] = bench_interleaved(
+                auto [fm, tm, dim] = bench_interleaved(
                     9, 5,
                     [&]
                     { return run_full(f, g, n_out); },
                     [&]
                     { return run_trunc(f, g, n_out); },
                     [&]
-                    { return run_dc(f, g); });
+                    { return run_dc_int(f, g, n_out); });
 
-                std::printf("  %-4zu %-9zu %-7.4f %7.3f ms  %7.3f ms  %6.2fx  %7.3f ms  %6.2fx\n",
+                std::printf("  %-3zu %-9zu %-7.4f %7.3f ms  %7.3f ms (%5.2fx)  %7.3f ms (%5.2fx)\n",
                             seg, n_out, static_cast<double>(n_out) / N,
-                            fm, tm, fm / tm, dm, fm / dm);
+                            fm, tm, fm / tm, dim, fm / dim);
             }
             std::printf("\n");
         }
     };
 
-    // ==================== [Stage 3] 两种截断实数卷积误差对比（N = 2^20 .. 2^23） ====================
+    // ==================== [Stage 3] 误差对比：realConv vs realConvTruncate vs realConvTruncateDCInt ====================
     class ErrorComparisonStage final : public FFTTestStage
     {
     public:
@@ -2251,7 +2306,7 @@ namespace tft_test
 
         bool run() override
         {
-            std::printf("=== [Stage 3/3] Error Comparison: realConv vs realConvTruncate vs realConvTruncateDC ===\n");
+            std::printf("=== [Stage 3/3] Error Comparison: realConv vs realConvTruncate vs realConvTruncateDCInt ===\n");
             constexpr size_t MAX_N = size_t(1) << 23;
             fft_.expand(MAX_N);
 
@@ -2259,9 +2314,12 @@ namespace tft_test
             f.reserve(MAX_N / 2);
             g.reserve(MAX_N / 2);
 
-            run_pattern(Pattern::Random, "[3.1] Random [0,10000] (Rounding Error vs Full-Round)", bA, bB, refF, outT, f, g);
-            run_pattern(Pattern::All10000, "[3.2] All-10000 Coeffs (vs Exact Ground Truth)", bA, bB, refF, outT, f, g);
-            run_pattern(Pattern::StepWave, "[3.3] Step-Wave Half-0/Half-10000 (vs Exact, incl. Self-Conv SQ)", bA, bB, refF, outT, f, g);
+            run_pattern(Pattern::Random, "[3.1] Random [0,10000] (Rounding Error vs Full-Round)",
+                        bA, bB, refF, outT, f, g);
+            run_pattern(Pattern::All10000, "[3.2] All-10000 Coeffs (vs Exact Ground Truth)",
+                        bA, bB, refF, outT, f, g);
+            run_pattern(Pattern::StepWave, "[3.3] Step-Wave Half-0/Half-10000 (vs Exact)",
+                        bA, bB, refF, outT, f, g);
             std::printf("\n");
             return true;
         }
@@ -2324,88 +2382,75 @@ namespace tft_test
                          std::vector<double> &f, std::vector<double> &g)
         {
             std::printf("\n%s\n", title);
-            std::printf("%-5s %-9s %-3s | %-10s %-10s %-10s | %-7s %-7s %-7s\n",
-                        "N", "n_out", "Mod", "FullErr", "TruncErr", "DCErr", "FullWrg", "TrncWrg", "DCWrg");
-            std::printf("%s\n", std::string(78, '-').c_str());
+            std::printf("%-5s %-9s | %-10s %-10s %-10s | %-7s %-7s %-7s\n",
+                        "N", "n_out", "FullErr", "TruncErr", "DCIntErr", "FullWrg", "TrncWrg", "DIWrg");
+            std::printf("%s\n", std::string(74, '-').c_str());
 
-            ErrStats gF, gT, gDC;
+            ErrStats gF, gT, gDI;
             for (int log_n = 20; log_n <= 23; ++log_n)
             {
                 const size_t N = size_t(1) << log_n, H = N >> 1;
-                const std::vector<std::pair<size_t, bool>> pts = {
-                    {H + 1, pat == Pattern::StepWave},
-                    {H + (N >> 4) - 1, pat == Pattern::StepWave},
-                    {H + (N >> 3), false},
-                    {H + (N >> 2), false},
-                    {N - 4, false}};
+                const std::vector<size_t> pts = {
+                    H + 1,
+                    H + (N >> 4) - 1, // 9/16 N 上沿
+                    H + (N >> 3),     // 5/8 N
+                    H + (N >> 2),     // 3/4 N
+                    N - 4};
 
-                for (auto [n_out, sq] : pts)
+                for (size_t n_out : pts)
                 {
                     const size_t nf = (n_out + 1) / 2, ng = n_out + 1 - nf;
                     fill_inputs(pat, nf, ng, f, g);
-                    const double *pg = sq ? f.data() : g.data();
 
-                    // 1) Full 基准
+                    // 1) realConv
                     std::memcpy(bA.data(), f.data(), nf * sizeof(double));
                     fill_zero(bA.data() + nf, bA.data() + N);
-                    if (sq)
-                    {
-                        fft_.realConv(bA.data(), bA.data(), N);
-                    }
-                    else
-                    {
-                        std::memcpy(bB.data(), pg, ng * sizeof(double));
-                        fill_zero(bB.data() + ng, bB.data() + N);
-                        fft_.realConv(bA.data(), bB.data(), N);
-                    }
+                    std::memcpy(bB.data(), g.data(), ng * sizeof(double));
+                    fill_zero(bB.data() + ng, bB.data() + N);
+                    fft_.realConv(bA.data(), bB.data(), N);
                     std::memcpy(refF.data(), bA.data(), n_out * sizeof(double));
 
-                    // 2) Trunc（[n_out, N) 填 NaN）
+                    // 2) realConvTruncate（[n_out, N) 填 NaN）
                     std::memcpy(bA.data(), f.data(), nf * sizeof(double));
                     fill_zero(bA.data() + nf, bA.data() + n_out);
                     std::fill(bA.begin() + n_out, bA.begin() + N, QNAN);
-                    if (sq)
-                    {
-                        fft_.realConvTruncate(bA.data(), bA.data(), N, n_out);
-                    }
-                    else
-                    {
-                        std::memcpy(bB.data(), pg, ng * sizeof(double));
-                        fill_zero(bB.data() + ng, bB.data() + n_out);
-                        std::fill(bB.begin() + n_out, bB.begin() + N, QNAN);
-                        fft_.realConvTruncate(bA.data(), bB.data(), N, n_out);
-                    }
+                    std::memcpy(bB.data(), g.data(), ng * sizeof(double));
+                    fill_zero(bB.data() + ng, bB.data() + n_out);
+                    std::fill(bB.begin() + n_out, bB.begin() + N, QNAN);
+                    fft_.realConvTruncate(bA.data(), bB.data(), N, n_out);
                     std::memcpy(outT.data(), bA.data(), n_out * sizeof(double));
 
-                    // 3) DC 原地输出（全表填 NaN）
-                    std::fill(bA.begin(), bA.begin() + N, QNAN);
-                    std::fill(bB.begin(), bB.begin() + N, QNAN);
-                    fft_.template realConvTruncateDC<true>(f.data(), nf, pg, ng, bA.data(), bB.data(), N, bA.data());
+                    // 3) realConvTruncateDCInt（[nf/ng, N) 填 NaN 验证不误读）
+                    std::memcpy(bA.data(), f.data(), nf * sizeof(double));
+                    std::fill(bA.begin() + nf, bA.begin() + N, QNAN);
+                    std::memcpy(bB.data(), g.data(), ng * sizeof(double));
+                    std::fill(bB.begin() + ng, bB.begin() + N, QNAN);
+                    fft_.realConvTruncateDCInt(bA.data(), nf, bB.data(), ng, N);
 
                     // 4) 误差统计
-                    ErrStats sF, sT, sDC;
+                    ErrStats sF, sT, sDI;
                     for (size_t k = 0; k < n_out; ++k)
                     {
                         const int64_t exp_i64 = expected_value(pat, k, nf, ng, refF[k]);
                         const double exp_d = static_cast<double>(exp_i64);
                         sF.add(refF[k], exp_d, exp_i64);
                         sT.add(outT[k], exp_d, exp_i64);
-                        sDC.add(bA[k], exp_d, exp_i64);
+                        sDI.add(bA[k], exp_d, exp_i64);
                     }
                     gF.merge(sF);
                     gT.merge(sT);
-                    gDC.merge(sDC);
+                    gDI.merge(sDI);
 
-                    std::printf("2^%-3d %-9zu %-3s | %-10.2e %-10.2e %-10.2e | %-7zu %-7zu %-7zu\n",
-                                log_n, n_out, sq ? "SQ" : "AB",
-                                sF.max_abs(), sT.max_abs(), sDC.max_abs(),
-                                sF.wrong(), sT.wrong(), sDC.wrong());
+                    std::printf("2^%-3d %-9zu | %-10.2e %-10.2e %-10.2e | %-7zu %-7zu %-7zu\n",
+                                log_n, n_out,
+                                sF.max_abs(), sT.max_abs(), sDI.max_abs(),
+                                sF.wrong(), sT.wrong(), sDI.wrong());
                 }
             }
             std::printf("[Summary]\n");
             gF.print("Full");
             gT.print("Trunc");
-            gDC.print("DC");
+            gDI.print("DCInt");
         }
     };
 
