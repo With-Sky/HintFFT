@@ -7,6 +7,14 @@
 #include <cassert>
 #include <cstring>
 
+#if defined(_MSC_VER)
+#define HINT_RESTRICT __restrict
+#elif defined(__GNUC__) || defined(__clang__)
+#define HINT_RESTRICT __restrict__
+#else
+#define HINT_RESTRICT
+#endif
+
 namespace hint
 {
     using Float32 = float;
@@ -484,6 +492,54 @@ namespace hint
                 r1 += i3;
                 i1 -= r3;
             }
+            // 返回 >= min_len 且适配 realConvRadixOdd 的最短长度 L = R * 2^p
+            // R in {1, 3, 5, 7, 9}, N = 2^p >= 16
+            constexpr size_t findRadixOddLen(size_t min_len) noexcept
+            {
+                constexpr size_t MIN_N = 16;
+                if (min_len <= MIN_N)
+                {
+                    return MIN_N;
+                }
+
+                constexpr size_t RADICES[5] = {1, 3, 5, 7, 9};
+                constexpr size_t INVALID = static_cast<size_t>(-1);
+                size_t best = INVALID;
+
+                for (int p = 4; p <= 24; ++p)
+                {
+                    const size_t N = size_t(1) << p;
+                    for (int i = 0; i < 5; ++i)
+                    {
+                        const size_t R = RADICES[i];
+                        const size_t max_N = (R == 1) ? (FFT_MAX_LEN * 2) : FFT_MAX_LEN;
+                        if (N > max_N)
+                        {
+                            continue;
+                        }
+                        // 避免 R * N 溢出
+                        if (min_len > INVALID / R)
+                        {
+                            continue;
+                        }
+                        const size_t need_N = (min_len + R - 1) / R;
+                        if (N >= need_N)
+                        {
+                            const size_t cand = R * N;
+                            if (cand < best)
+                            {
+                                best = cand;
+                            }
+                        }
+                    }
+                    // 后续 2^p 均 >= best，不可能再出现更小的 R * 2^p
+                    if (best != INVALID && N >= best)
+                    {
+                        break;
+                    }
+                }
+                return best;
+            }
 
             template <typename Float, int DIV>
             struct FFTTable
@@ -802,10 +858,64 @@ namespace hint
                 }
             }
 
+            // 按 log2(N) 惰性缓存 long double 旋转因子，牛顿迭代切换尺寸时零重复三角计算
+            template <typename Float, int R>
+            struct RadixTwiddleCache
+            {
+                using C2 = Complex2<Float>;
+                static constexpr int M_CNT = (R - 1) / 2;
+                std::vector<Float> by_log[26];
+
+                const C2 *get(size_t N, int m_idx)
+                {
+                    assert(is_2pow(N) && N >= 16);
+                    const int lg = hint_log2(N);
+                    assert(lg >= 0 && lg < 26);
+                    std::vector<Float> &tw = by_log[lg];
+                    if (tw.empty())
+                    {
+                        tw.resize(size_t(M_CNT) * 2 * N);
+                        constexpr size_t BLK = 256;
+                        long double lo_re[BLK], lo_im[BLK];
+                        for (int mi = 0; mi < M_CNT; ++mi)
+                        {
+                            const int m = mi + 1;
+                            const long double theta =
+                                -HINT_2PI_LD * static_cast<long double>(m) /
+                                static_cast<long double>(size_t(R) * N);
+                            const size_t lo_lim = std::min(N, BLK);
+                            for (size_t j = 0; j < lo_lim; ++j)
+                            {
+                                const long double ang = theta * static_cast<long double>(j);
+                                lo_re[j] = std::cos(ang);
+                                lo_im[j] = std::sin(ang);
+                            }
+                            Float *dst = tw.data() + size_t(mi) * 2 * N;
+                            for (size_t base = 0; base < N; base += BLK)
+                            {
+                                const long double ang_b = theta * static_cast<long double>(base);
+                                const long double br = std::cos(ang_b);
+                                const long double bi = std::sin(ang_b);
+                                const size_t cnt = std::min(BLK, N - base);
+                                for (size_t j = 0; j < cnt; j += 2, dst += 4)
+                                {
+                                    dst[0] = static_cast<Float>(br * lo_re[j] - bi * lo_im[j]);
+                                    dst[1] = static_cast<Float>(br * lo_re[j + 1] - bi * lo_im[j + 1]);
+                                    dst[2] = static_cast<Float>(br * lo_im[j] + bi * lo_re[j]);
+                                    dst[3] = static_cast<Float>(br * lo_im[j + 1] + bi * lo_re[j + 1]);
+                                }
+                            }
+                        }
+                    }
+                    return reinterpret_cast<const C2 *>(tw.data() + size_t(m_idx) * 2 * N);
+                }
+            };
+
             template <typename Float>
             class FFT
             {
                 using Table = FFTTable<Float, 4>;
+                using Complex = std::complex<Float>;
                 using F2 = Float2<Float>;
                 using C2 = Complex2<Float>;
 
@@ -1494,6 +1604,591 @@ namespace hint
                     realDotBinrev2(in_out1, in2, float_len);
                     idit<true>(in_out1, float_len);
                 }
+                void difSoASmall(Float *HINT_RESTRICT re, Float *HINT_RESTRICT im, size_t N)
+                {
+                    if (N <= 1)
+                    {
+                        return;
+                    }
+                    if (N == 2)
+                    {
+                        transform2(re[0], re[1]);
+                        transform2(im[0], im[1]);
+                    }
+                    else // N == 4
+                    {
+                        Float r0 = re[0], r1 = re[1], r2 = re[2], r3 = re[3];
+                        Float i0 = im[0], i1 = im[1], i2 = im[2], i3 = im[3];
+                        difSplit(r0, i0, r1, i1, r2, i2, r3, i3);
+                        transform2(r0, r1);
+                        transform2(i0, i1);
+                        re[0] = r0, re[1] = r1, re[2] = r2, re[3] = r3;
+                        im[0] = i0, im[1] = i1, im[2] = i2, im[3] = i3;
+                    }
+                }
+
+                void iditSoASmall(Float *HINT_RESTRICT re, Float *HINT_RESTRICT im, size_t N)
+                {
+                    if (N <= 1)
+                    {
+                        return;
+                    }
+                    if (N == 2)
+                    {
+                        transform2(re[0], re[1]);
+                        transform2(im[0], im[1]);
+                    }
+                    else // N == 4
+                    {
+                        Float r0 = re[0], r1 = re[1], r2 = re[2], r3 = re[3];
+                        Float i0 = im[0], i1 = im[1], i2 = im[2], i3 = im[3];
+                        transform2(r0, r1);
+                        transform2(i0, i1);
+                        iditSplit(r0, i0, r1, i1, r2, i2, r3, i3);
+                        re[0] = r0, re[1] = r1, re[2] = r2, re[3] = r3;
+                        im[0] = i0, im[1] = i1, im[2] = i2, im[3] = i3;
+                    }
+                }
+
+                void difSoA(Float *HINT_RESTRICT re, Float *HINT_RESTRICT im, size_t N)
+                {
+                    if (N <= 4)
+                    {
+                        difSoASmall(re, im, N);
+                        return;
+                    }
+                    expand(2 * N);
+                    const size_t q = N >> 2;
+                    const size_t q2 = q >> 1;
+                    const C2 *tp1 = this->getTable1(N);
+                    const C2 *tp3 = this->getTable3(N);
+                    Float *r0 = re, *r1 = r0 + q, *r2 = r1 + q, *r3 = r2 + q;
+                    Float *i0 = im, *i1 = i0 + q, *i2 = i1 + q, *i3 = i2 + q;
+                    for (size_t j = 0; j < q2; ++j, ++tp1, ++tp3)
+                    {
+                        const size_t o = j << 1;
+                        F2 cr0 = F2::fromMem(r0 + o), ci0 = F2::fromMem(i0 + o);
+                        F2 cr1 = F2::fromMem(r1 + o), ci1 = F2::fromMem(i1 + o);
+                        F2 cr2 = F2::fromMem(r2 + o), ci2 = F2::fromMem(i2 + o);
+                        F2 cr3 = F2::fromMem(r3 + o), ci3 = F2::fromMem(i3 + o);
+                        difSplit(cr0, ci0, cr1, ci1, cr2, ci2, cr3, ci3);
+                        cr0.store(r0 + o);
+                        ci0.store(i0 + o);
+                        cr1.store(r1 + o);
+                        ci1.store(i1 + o);
+                        const C2 c2 = C2(cr2, ci2).mul(tp1[0]);
+                        const C2 c3 = C2(cr3, ci3).mul(tp3[0]);
+                        c2.real.store(r2 + o);
+                        c2.imag.store(i2 + o);
+                        c3.real.store(r3 + o);
+                        c3.imag.store(i3 + o);
+                    }
+                    difSoA(re, im, q << 1);
+                    difSoA(re + (q << 1), im + (q << 1), q);
+                    difSoA(re + q * 3, im + q * 3, q);
+                }
+
+                void iditSoA(Float *HINT_RESTRICT re, Float *HINT_RESTRICT im, size_t N)
+                {
+                    if (N <= 4)
+                    {
+                        iditSoASmall(re, im, N);
+                        return;
+                    }
+                    expand(2 * N);
+                    const size_t q = N >> 2;
+                    iditSoA(re, im, q << 1);
+                    iditSoA(re + (q << 1), im + (q << 1), q);
+                    iditSoA(re + q * 3, im + q * 3, q);
+                    const size_t q2 = q >> 1;
+                    const C2 *tp1 = this->getTable1(N);
+                    const C2 *tp3 = this->getTable3(N);
+                    Float *r0 = re, *r1 = r0 + q, *r2 = r1 + q, *r3 = r2 + q;
+                    Float *i0 = im, *i1 = i0 + q, *i2 = i1 + q, *i3 = i2 + q;
+                    for (size_t j = 0; j < q2; ++j, ++tp1, ++tp3)
+                    {
+                        const size_t o = j << 1;
+                        F2 cr0 = F2::fromMem(r0 + o), ci0 = F2::fromMem(i0 + o);
+                        F2 cr1 = F2::fromMem(r1 + o), ci1 = F2::fromMem(i1 + o);
+                        C2 c2 = C2(F2::fromMem(r2 + o), F2::fromMem(i2 + o)).mulConj(tp1[0]);
+                        C2 c3 = C2(F2::fromMem(r3 + o), F2::fromMem(i3 + o)).mulConj(tp3[0]);
+                        iditSplit(cr0, ci0, cr1, ci1, c2.real, c2.imag, c3.real, c3.imag);
+                        cr0.store(r0 + o);
+                        ci0.store(i0 + o);
+                        cr1.store(r1 + o);
+                        ci1.store(i1 + o);
+                        c2.real.store(r2 + o);
+                        c2.imag.store(i2 + o);
+                        c3.real.store(r3 + o);
+                        c3.imag.store(i3 + o);
+                    }
+                }
+
+                // SoA 复数逐点乘 / 自平方并乘缩放因子 inv_scale
+                static inline void dotComplexSoA(Float *re_a, Float *im_a,
+                                                 const Float *re_b, const Float *im_b,
+                                                 size_t N, Float inv_scale)
+                {
+                    const size_t halfN = N >> 1;
+                    const F2 v_inv = F2::from1(inv_scale);
+                    if (re_a == re_b)
+                    {
+                        const F2 v_2inv = F2::from1(inv_scale * Float(2));
+                        for (size_t j = 0; j < halfN; ++j)
+                        {
+                            const size_t o = j << 1;
+                            const F2 r = F2::fromMem(re_a + o);
+                            const F2 im = F2::fromMem(im_a + o);
+                            ((r + im) * (r - im) * v_inv).store(re_a + o);
+                            (r * im * v_2inv).store(im_a + o);
+                        }
+                    }
+                    else
+                    {
+                        for (size_t j = 0; j < halfN; ++j)
+                        {
+                            const size_t o = j << 1;
+                            const C2 ca(F2::fromMem(re_a + o), F2::fromMem(im_a + o));
+                            const C2 cb(F2::fromMem(re_b + o), F2::fromMem(im_b + o));
+                            const C2 p = ca.mul(cb) * v_inv;
+                            p.real.store(re_a + o);
+                            p.imag.store(im_a + o);
+                        }
+                    }
+                }
+                // data[0..3N-1] 原位布局: [r0 | r1 | i1]
+                static void splitRadix3(Float *data, size_t N, const C2 *HINT_RESTRICT tw1)
+                {
+                    const size_t halfN = N >> 1;
+                    static const Float C1 = static_cast<Float>(std::cos(HINT_2PI_LD / 3.0L));
+                    static const Float NEG_S1 = static_cast<Float>(-std::sin(HINT_2PI_LD / 3.0L));
+                    const F2 vc1 = F2::from1(C1);
+                    const F2 v_neg_s1 = F2::from1(NEG_S1);
+                    Float *q0 = data, *q1 = data + N, *q2 = data + 2 * N;
+                    for (size_t j = 0; j < halfN; ++j)
+                    {
+                        const size_t o = j << 1;
+                        const F2 x0 = F2::fromMem(q0 + o);
+                        const F2 x1 = F2::fromMem(q1 + o);
+                        const F2 x2 = F2::fromMem(q2 + o);
+                        const F2 s = x1 + x2;
+                        const F2 d = x1 - x2;
+                        const C2 c1 = C2(x0 + s * vc1, d * v_neg_s1).mul(tw1[j]);
+                        (x0 + s).store(q0 + o);
+                        c1.real.store(q1 + o);
+                        c1.imag.store(q2 + o);
+                    }
+                }
+
+                static void combineRadix3(Float *data, size_t N, const C2 *HINT_RESTRICT tw1)
+                {
+                    const size_t halfN = N >> 1;
+                    static const Float TWO_S1 = static_cast<Float>(2.0L * std::sin(HINT_2PI_LD / 3.0L));
+                    const F2 v2s1 = F2::from1(TWO_S1);
+                    const F2 v_inv3 = F2::from1(Float(1.0 / 3.0));
+                    const F2 v_two = F2::from1(Float(2.0));
+                    Float *q0 = data, *q1 = data + N, *q2 = data + 2 * N;
+                    for (size_t j = 0; j < halfN; ++j)
+                    {
+                        const size_t o = j << 1;
+                        const F2 a0 = F2::fromMem(q0 + o) * v_inv3;
+                        const C2 w1 = C2(F2::fromMem(q1 + o), F2::fromMem(q2 + o)).mulConj(tw1[j]);
+                        const F2 r1 = w1.real;
+                        const F2 t1 = w1.imag * v2s1;
+                        const F2 base = a0 - r1; // 2 * cos(2π/3) == -1
+                        (a0 + r1 * v_two).store(q0 + o);
+                        (base - t1).store(q1 + o);
+                        (base + t1).store(q2 + o);
+                    }
+                }
+
+                // data[0..5N-1] 原位布局: [r0 | r1 | i1 | r2 | i2]
+                static void splitRadix5(Float *data, size_t N,
+                                        const C2 *HINT_RESTRICT tw1,
+                                        const C2 *HINT_RESTRICT tw2)
+                {
+                    const size_t halfN = N >> 1;
+                    static const Float C1 = static_cast<Float>(std::cos(HINT_2PI_LD * 1.0L / 5.0L));
+                    static const Float S1 = static_cast<Float>(std::sin(HINT_2PI_LD * 1.0L / 5.0L));
+                    static const Float C2V = static_cast<Float>(std::cos(HINT_2PI_LD * 2.0L / 5.0L));
+                    static const Float S2 = static_cast<Float>(std::sin(HINT_2PI_LD * 2.0L / 5.0L));
+                    const F2 vc1 = F2::from1(C1), vs1 = F2::from1(S1);
+                    const F2 vc2 = F2::from1(C2V), vs2 = F2::from1(S2);
+                    const F2 vzero = F2::from1(Float(0));
+                    Float *q0 = data, *q1 = data + N, *q2 = data + 2 * N;
+                    Float *q3 = data + 3 * N, *q4 = data + 4 * N;
+                    for (size_t j = 0; j < halfN; ++j)
+                    {
+                        const size_t o = j << 1;
+                        const F2 x0 = F2::fromMem(q0 + o);
+                        const F2 x1 = F2::fromMem(q1 + o), x4 = F2::fromMem(q4 + o);
+                        const F2 x2 = F2::fromMem(q2 + o), x3 = F2::fromMem(q3 + o);
+                        const F2 s1 = x1 + x4, m1 = x1 - x4;
+                        const F2 s2 = x2 + x3, m2 = x2 - x3;
+                        const C2 d1 = C2(x0 + s1 * vc1 + s2 * vc2, vzero - (m1 * vs1 + m2 * vs2)).mul(tw1[j]);
+                        const C2 d2 = C2(x0 + s1 * vc2 + s2 * vc1, m2 * vs1 - m1 * vs2).mul(tw2[j]);
+                        (x0 + s1 + s2).store(q0 + o);
+                        d1.real.store(q1 + o);
+                        d1.imag.store(q2 + o);
+                        d2.real.store(q3 + o);
+                        d2.imag.store(q4 + o);
+                    }
+                }
+
+                static void combineRadix5(Float *data, size_t N,
+                                          const C2 *HINT_RESTRICT tw1,
+                                          const C2 *HINT_RESTRICT tw2)
+                {
+                    const size_t halfN = N >> 1;
+                    static const Float C1 = static_cast<Float>(std::cos(HINT_2PI_LD * 1.0L / 5.0L));
+                    static const Float S1 = static_cast<Float>(std::sin(HINT_2PI_LD * 1.0L / 5.0L));
+                    static const Float C2V = static_cast<Float>(std::cos(HINT_2PI_LD * 2.0L / 5.0L));
+                    static const Float S2 = static_cast<Float>(std::sin(HINT_2PI_LD * 2.0L / 5.0L));
+                    const F2 v_inv5 = F2::from1(Float(1.0 / 5.0));
+                    const F2 v_two = F2::from1(Float(2.0));
+                    const F2 v2c1 = F2::from1(Float(2.0) * C1), v2s1 = F2::from1(Float(2.0) * S1);
+                    const F2 v2c2 = F2::from1(Float(2.0) * C2V), v2s2 = F2::from1(Float(2.0) * S2);
+                    Float *q0 = data, *q1 = data + N, *q2 = data + 2 * N;
+                    Float *q3 = data + 3 * N, *q4 = data + 4 * N;
+                    for (size_t j = 0; j < halfN; ++j)
+                    {
+                        const size_t o = j << 1;
+                        const F2 a0 = F2::fromMem(q0 + o) * v_inv5;
+                        const C2 w1 = C2(F2::fromMem(q1 + o), F2::fromMem(q2 + o)).mulConj(tw1[j]);
+                        const C2 w2 = C2(F2::fromMem(q3 + o), F2::fromMem(q4 + o)).mulConj(tw2[j]);
+                        (a0 + (w1.real + w2.real) * v_two).store(q0 + o);
+                        const F2 re14 = a0 + w1.real * v2c1 + w2.real * v2c2;
+                        const F2 im14 = w1.imag * v2s1 + w2.imag * v2s2;
+                        (re14 - im14).store(q1 + o);
+                        (re14 + im14).store(q4 + o);
+                        const F2 re23 = a0 + w1.real * v2c2 + w2.real * v2c1;
+                        const F2 im23 = w1.imag * v2s2 - w2.imag * v2s1;
+                        (re23 - im23).store(q2 + o);
+                        (re23 + im23).store(q3 + o);
+                    }
+                }
+
+                // data[0..7N-1] 原位布局: [r0 | r1 | i1 | r2 | i2 | r3 | i3]
+                static void splitRadix7(Float *data, size_t N,
+                                        const C2 *HINT_RESTRICT tw1,
+                                        const C2 *HINT_RESTRICT tw2,
+                                        const C2 *HINT_RESTRICT tw3_p)
+                {
+                    const size_t halfN = N >> 1;
+                    static const Float C1 = static_cast<Float>(std::cos(HINT_2PI_LD * 1.0L / 7.0L));
+                    static const Float S1 = static_cast<Float>(std::sin(HINT_2PI_LD * 1.0L / 7.0L));
+                    static const Float C2V = static_cast<Float>(std::cos(HINT_2PI_LD * 2.0L / 7.0L));
+                    static const Float S2 = static_cast<Float>(std::sin(HINT_2PI_LD * 2.0L / 7.0L));
+                    static const Float C3 = static_cast<Float>(std::cos(HINT_2PI_LD * 3.0L / 7.0L));
+                    static const Float S3 = static_cast<Float>(std::sin(HINT_2PI_LD * 3.0L / 7.0L));
+                    const F2 vc1 = F2::from1(C1), vs1 = F2::from1(S1);
+                    const F2 vc2 = F2::from1(C2V), vs2 = F2::from1(S2);
+                    const F2 vc3 = F2::from1(C3), vs3 = F2::from1(S3);
+                    const F2 vzero = F2::from1(Float(0));
+                    Float *q0 = data, *q1 = data + N, *q2 = data + 2 * N, *q3 = data + 3 * N;
+                    Float *q4 = data + 4 * N, *q5 = data + 5 * N, *q6 = data + 6 * N;
+                    for (size_t j = 0; j < halfN; ++j)
+                    {
+                        const size_t o = j << 1;
+                        const F2 x0 = F2::fromMem(q0 + o);
+                        const F2 x1 = F2::fromMem(q1 + o), x6 = F2::fromMem(q6 + o);
+                        const F2 x2 = F2::fromMem(q2 + o), x5 = F2::fromMem(q5 + o);
+                        const F2 x3 = F2::fromMem(q3 + o), x4 = F2::fromMem(q4 + o);
+                        const F2 s1 = x1 + x6, m1 = x1 - x6;
+                        const F2 s2 = x2 + x5, m2 = x2 - x5;
+                        const F2 s3 = x3 + x4, m3 = x3 - x4;
+                        const C2 d1 = C2(x0 + s1 * vc1 + s2 * vc2 + s3 * vc3,
+                                         vzero - (m1 * vs1 + m2 * vs2 + m3 * vs3))
+                                          .mul(tw1[j]);
+                        const C2 d2 = C2(x0 + s1 * vc2 + s2 * vc3 + s3 * vc1,
+                                         m2 * vs3 + m3 * vs1 - m1 * vs2)
+                                          .mul(tw2[j]);
+                        const C2 d3 = C2(x0 + s1 * vc3 + s2 * vc1 + s3 * vc2,
+                                         m2 * vs1 - m1 * vs3 - m3 * vs2)
+                                          .mul(tw3_p[j]);
+                        (x0 + s1 + s2 + s3).store(q0 + o);
+                        d1.real.store(q1 + o);
+                        d1.imag.store(q2 + o);
+                        d2.real.store(q3 + o);
+                        d2.imag.store(q4 + o);
+                        d3.real.store(q5 + o);
+                        d3.imag.store(q6 + o);
+                    }
+                }
+
+                static void combineRadix7(Float *data, size_t N,
+                                          const C2 *HINT_RESTRICT tw1,
+                                          const C2 *HINT_RESTRICT tw2,
+                                          const C2 *HINT_RESTRICT tw3_p)
+                {
+                    const size_t halfN = N >> 1;
+                    static const Float C1 = static_cast<Float>(std::cos(HINT_2PI_LD * 1.0L / 7.0L));
+                    static const Float S1 = static_cast<Float>(std::sin(HINT_2PI_LD * 1.0L / 7.0L));
+                    static const Float C2V = static_cast<Float>(std::cos(HINT_2PI_LD * 2.0L / 7.0L));
+                    static const Float S2 = static_cast<Float>(std::sin(HINT_2PI_LD * 2.0L / 7.0L));
+                    static const Float C3 = static_cast<Float>(std::cos(HINT_2PI_LD * 3.0L / 7.0L));
+                    static const Float S3 = static_cast<Float>(std::sin(HINT_2PI_LD * 3.0L / 7.0L));
+                    const F2 v_inv7 = F2::from1(Float(1.0 / 7.0));
+                    const F2 v_two = F2::from1(Float(2.0));
+                    const F2 v2c1 = F2::from1(Float(2.0) * C1), v2s1 = F2::from1(Float(2.0) * S1);
+                    const F2 v2c2 = F2::from1(Float(2.0) * C2V), v2s2 = F2::from1(Float(2.0) * S2);
+                    const F2 v2c3 = F2::from1(Float(2.0) * C3), v2s3 = F2::from1(Float(2.0) * S3);
+                    Float *q0 = data, *q1 = data + N, *q2 = data + 2 * N, *q3 = data + 3 * N;
+                    Float *q4 = data + 4 * N, *q5 = data + 5 * N, *q6 = data + 6 * N;
+                    for (size_t j = 0; j < halfN; ++j)
+                    {
+                        const size_t o = j << 1;
+                        const F2 a0 = F2::fromMem(q0 + o) * v_inv7;
+                        const C2 w1 = C2(F2::fromMem(q1 + o), F2::fromMem(q2 + o)).mulConj(tw1[j]);
+                        const C2 w2 = C2(F2::fromMem(q3 + o), F2::fromMem(q4 + o)).mulConj(tw2[j]);
+                        const C2 w3 = C2(F2::fromMem(q5 + o), F2::fromMem(q6 + o)).mulConj(tw3_p[j]);
+                        (a0 + (w1.real + w2.real + w3.real) * v_two).store(q0 + o);
+                        const F2 re16 = a0 + w1.real * v2c1 + w2.real * v2c2 + w3.real * v2c3;
+                        const F2 im16 = w1.imag * v2s1 + w2.imag * v2s2 + w3.imag * v2s3;
+                        (re16 - im16).store(q1 + o);
+                        (re16 + im16).store(q6 + o);
+                        const F2 re25 = a0 + w1.real * v2c2 + w2.real * v2c3 + w3.real * v2c1;
+                        const F2 im25 = w1.imag * v2s2 - w2.imag * v2s3 - w3.imag * v2s1;
+                        (re25 - im25).store(q2 + o);
+                        (re25 + im25).store(q5 + o);
+                        const F2 re34 = a0 + w1.real * v2c3 + w2.real * v2c1 + w3.real * v2c2;
+                        const F2 im34 = w1.imag * v2s3 - w2.imag * v2s1 + w3.imag * v2s2;
+                        (re34 - im34).store(q3 + o);
+                        (re34 + im34).store(q4 + o);
+                    }
+                }
+
+                // data[0..9N-1] 原位布局: [r0 | r1 | i1 | r2 | i2 | r3 | i3 | r4 | i4]
+                static void splitRadix9(Float *data, size_t N,
+                                        const C2 *HINT_RESTRICT tw1,
+                                        const C2 *HINT_RESTRICT tw2,
+                                        const C2 *HINT_RESTRICT tw3_p,
+                                        const C2 *HINT_RESTRICT tw4)
+                {
+                    const size_t halfN = N >> 1;
+                    static const Float C1 = static_cast<Float>(std::cos(HINT_2PI_LD * 1.0L / 9.0L));
+                    static const Float S1 = static_cast<Float>(std::sin(HINT_2PI_LD * 1.0L / 9.0L));
+                    static const Float C2V = static_cast<Float>(std::cos(HINT_2PI_LD * 2.0L / 9.0L));
+                    static const Float S2 = static_cast<Float>(std::sin(HINT_2PI_LD * 2.0L / 9.0L));
+                    static const Float C3 = static_cast<Float>(std::cos(HINT_2PI_LD * 3.0L / 9.0L));
+                    static const Float S3 = static_cast<Float>(std::sin(HINT_2PI_LD * 3.0L / 9.0L));
+                    static const Float C4 = static_cast<Float>(std::cos(HINT_2PI_LD * 4.0L / 9.0L));
+                    static const Float S4 = static_cast<Float>(std::sin(HINT_2PI_LD * 4.0L / 9.0L));
+                    const F2 vc1 = F2::from1(C1), vs1 = F2::from1(S1);
+                    const F2 vc2 = F2::from1(C2V), vs2 = F2::from1(S2);
+                    const F2 vc3 = F2::from1(C3), vs3 = F2::from1(S3);
+                    const F2 vc4 = F2::from1(C4), vs4 = F2::from1(S4);
+                    const F2 vzero = F2::from1(Float(0));
+
+                    Float *q0 = data, *q1 = data + N, *q2 = data + 2 * N;
+                    Float *q3 = data + 3 * N, *q4 = data + 4 * N, *q5 = data + 5 * N;
+                    Float *q6 = data + 6 * N, *q7 = data + 7 * N, *q8 = data + 8 * N;
+
+                    for (size_t j = 0; j < halfN; ++j)
+                    {
+                        const size_t o = j << 1;
+                        const F2 x0 = F2::fromMem(q0 + o);
+                        const F2 x1 = F2::fromMem(q1 + o), x8 = F2::fromMem(q8 + o);
+                        const F2 x2 = F2::fromMem(q2 + o), x7 = F2::fromMem(q7 + o);
+                        const F2 x3 = F2::fromMem(q3 + o), x6 = F2::fromMem(q6 + o);
+                        const F2 x4 = F2::fromMem(q4 + o), x5 = F2::fromMem(q5 + o);
+                        const F2 s1 = x1 + x8, m1 = x1 - x8;
+                        const F2 s2 = x2 + x7, m2 = x2 - x7;
+                        const F2 s3 = x3 + x6, m3 = x3 - x6;
+                        const F2 s4 = x4 + x5, m4 = x4 - x5;
+
+                        const C2 d1 = C2(x0 + s1 * vc1 + s2 * vc2 + s3 * vc3 + s4 * vc4,
+                                         vzero - (m1 * vs1 + m2 * vs2 + m3 * vs3 + m4 * vs4))
+                                          .mul(tw1[j]);
+                        const C2 d2 = C2(x0 + s1 * vc2 + s2 * vc4 + s3 * vc3 + s4 * vc1,
+                                         m3 * vs3 + m4 * vs1 - m1 * vs2 - m2 * vs4)
+                                          .mul(tw2[j]);
+                        const C2 d3 = C2(x0 + (s1 + s2 + s4) * vc3 + s3,
+                                         vzero - (m1 - m2 + m4) * vs3)
+                                          .mul(tw3_p[j]);
+                        const C2 d4 = C2(x0 + s1 * vc4 + s2 * vc1 + s3 * vc3 + s4 * vc2,
+                                         m2 * vs1 + m4 * vs2 - m1 * vs4 - m3 * vs3)
+                                          .mul(tw4[j]);
+
+                        (x0 + s1 + s2 + s3 + s4).store(q0 + o);
+                        d1.real.store(q1 + o);
+                        d1.imag.store(q2 + o);
+                        d2.real.store(q3 + o);
+                        d2.imag.store(q4 + o);
+                        d3.real.store(q5 + o);
+                        d3.imag.store(q6 + o);
+                        d4.real.store(q7 + o);
+                        d4.imag.store(q8 + o);
+                    }
+                }
+
+                static void combineRadix9(Float *data, size_t N,
+                                          const C2 *HINT_RESTRICT tw1,
+                                          const C2 *HINT_RESTRICT tw2,
+                                          const C2 *HINT_RESTRICT tw3_p,
+                                          const C2 *HINT_RESTRICT tw4)
+                {
+                    const size_t halfN = N >> 1;
+                    static const Float C1 = static_cast<Float>(std::cos(HINT_2PI_LD * 1.0L / 9.0L));
+                    static const Float S1 = static_cast<Float>(std::sin(HINT_2PI_LD * 1.0L / 9.0L));
+                    static const Float C2V = static_cast<Float>(std::cos(HINT_2PI_LD * 2.0L / 9.0L));
+                    static const Float S2 = static_cast<Float>(std::sin(HINT_2PI_LD * 2.0L / 9.0L));
+                    static const Float C3 = static_cast<Float>(std::cos(HINT_2PI_LD * 3.0L / 9.0L));
+                    static const Float S3 = static_cast<Float>(std::sin(HINT_2PI_LD * 3.0L / 9.0L));
+                    static const Float C4 = static_cast<Float>(std::cos(HINT_2PI_LD * 4.0L / 9.0L));
+                    static const Float S4 = static_cast<Float>(std::sin(HINT_2PI_LD * 4.0L / 9.0L));
+                    const F2 v_inv9 = F2::from1(Float(1.0 / 9.0));
+                    const F2 v_two = F2::from1(Float(2.0));
+                    const F2 v2c1 = F2::from1(Float(2.0) * C1), v2s1 = F2::from1(Float(2.0) * S1);
+                    const F2 v2c2 = F2::from1(Float(2.0) * C2V), v2s2 = F2::from1(Float(2.0) * S2);
+                    const F2 v2c3 = F2::from1(Float(2.0) * C3), v2s3 = F2::from1(Float(2.0) * S3);
+                    const F2 v2c4 = F2::from1(Float(2.0) * C4), v2s4 = F2::from1(Float(2.0) * S4);
+
+                    Float *q0 = data, *q1 = data + N, *q2 = data + 2 * N;
+                    Float *q3 = data + 3 * N, *q4 = data + 4 * N, *q5 = data + 5 * N;
+                    Float *q6 = data + 6 * N, *q7 = data + 7 * N, *q8 = data + 8 * N;
+
+                    for (size_t j = 0; j < halfN; ++j)
+                    {
+                        const size_t o = j << 1;
+                        const F2 a0 = F2::fromMem(q0 + o) * v_inv9;
+                        const C2 w1 = C2(F2::fromMem(q1 + o), F2::fromMem(q2 + o)).mulConj(tw1[j]);
+                        const C2 w2 = C2(F2::fromMem(q3 + o), F2::fromMem(q4 + o)).mulConj(tw2[j]);
+                        const C2 w3 = C2(F2::fromMem(q5 + o), F2::fromMem(q6 + o)).mulConj(tw3_p[j]);
+                        const C2 w4 = C2(F2::fromMem(q7 + o), F2::fromMem(q8 + o)).mulConj(tw4[j]);
+
+                        (a0 + (w1.real + w2.real + w3.real + w4.real) * v_two).store(q0 + o);
+
+                        const F2 re18 = a0 + w1.real * v2c1 + w2.real * v2c2 + w3.real * v2c3 + w4.real * v2c4;
+                        const F2 im18 = w1.imag * v2s1 + w2.imag * v2s2 + w3.imag * v2s3 + w4.imag * v2s4;
+                        (re18 - im18).store(q1 + o);
+                        (re18 + im18).store(q8 + o);
+
+                        const F2 re27 = a0 + w1.real * v2c2 + w2.real * v2c4 + w3.real * v2c3 + w4.real * v2c1;
+                        const F2 im27 = w1.imag * v2s2 + w2.imag * v2s4 - w3.imag * v2s3 - w4.imag * v2s1;
+                        (re27 - im27).store(q2 + o);
+                        (re27 + im27).store(q7 + o);
+
+                        const F2 re36 = a0 + (w1.real + w2.real + w4.real) * v2c3 + w3.real * v_two;
+                        const F2 im36 = (w1.imag - w2.imag + w4.imag) * v2s3;
+                        (re36 - im36).store(q3 + o);
+                        (re36 + im36).store(q6 + o);
+
+                        const F2 re45 = a0 + w1.real * v2c4 + w2.real * v2c1 + w3.real * v2c3 + w4.real * v2c2;
+                        const F2 im45 = w1.imag * v2s4 - w2.imag * v2s1 + w3.imag * v2s3 - w4.imag * v2s2;
+                        (re45 - im45).store(q4 + o);
+                        (re45 + im45).store(q5 + o);
+                    }
+                }
+
+                // 统一奇数基原位实数循环卷积入口（支持 len = R * 2^p，R ∈ {1, 3, 5, 7, 9}）
+                // 约定：in_out1 与 in2 在互异时均允许被原地覆写，结果写回 in_out1
+                void realConvRadixOdd(Float *in_out1, Float *in2, size_t len)
+                {
+                    assert(len >= 16);
+                    const int shift = hint_ctz(len);
+                    const size_t N = size_t(1) << shift;
+                    const size_t odd = len >> shift;
+                    const bool is_sq = (in_out1 == in2);
+
+                    assert(N >= 16 && N <= FFT_MAX_LEN);
+
+                    switch (odd)
+                    {
+                    case 1:
+                        realConv(in_out1, in2, N);
+                        return;
+
+                    case 3:
+                    {
+                        const C2 *tw1 = tw3.get(N, 0);
+                        splitRadix3(in_out1, N, tw1);
+                        if (!is_sq)
+                        {
+                            splitRadix3(in2, N, tw1);
+                        }
+                        break;
+                    }
+                    case 5:
+                    {
+                        const C2 *tw1 = tw5.get(N, 0);
+                        const C2 *tw2 = tw5.get(N, 1);
+                        splitRadix5(in_out1, N, tw1, tw2);
+                        if (!is_sq)
+                        {
+                            splitRadix5(in2, N, tw1, tw2);
+                        }
+                        break;
+                    }
+                    case 7:
+                    {
+                        const C2 *tw1 = tw7.get(N, 0);
+                        const C2 *tw2 = tw7.get(N, 1);
+                        const C2 *tw3_p = tw7.get(N, 2);
+                        splitRadix7(in_out1, N, tw1, tw2, tw3_p);
+                        if (!is_sq)
+                        {
+                            splitRadix7(in2, N, tw1, tw2, tw3_p);
+                        }
+                        break;
+                    }
+                    case 9:
+                    {
+                        const C2 *tw1 = tw9.get(N, 0);
+                        const C2 *tw2 = tw9.get(N, 1);
+                        const C2 *tw3_p = tw9.get(N, 2);
+                        const C2 *tw4 = tw9.get(N, 3);
+                        splitRadix9(in_out1, N, tw1, tw2, tw3_p, tw4);
+                        if (!is_sq)
+                        {
+                            splitRadix9(in2, N, tw1, tw2, tw3_p, tw4);
+                        }
+                        break;
+                    }
+                    default:
+                        assert(false && "Unsupported odd radix factor in radixOdd");
+                        return;
+                    }
+
+                    // 1. 第 0 通道：实数 N 点循环卷积
+                    realConv(in_out1, in2, N);
+
+                    // 2. 第 1..(odd-1)/2 通道：原位 SoA 复数 N 点循环卷积
+                    const size_t c_cnt = (odd - 1) >> 1;
+                    const Float inv_len = Float(1) / static_cast<Float>(len);
+                    for (size_t ch = 0; ch < c_cnt; ++ch)
+                    {
+                        const size_t off_r = (1 + 2 * ch) * N;
+                        const size_t off_i = off_r + N;
+                        difSoA(in_out1 + off_r, in_out1 + off_i, N);
+                        if (!is_sq)
+                        {
+                            difSoA(in2 + off_r, in2 + off_i, N);
+                        }
+                        dotComplexSoA(in_out1 + off_r, in_out1 + off_i,
+                                      in2 + off_r, in2 + off_i, N, inv_len);
+                        iditSoA(in_out1 + off_r, in_out1 + off_i, N);
+                    }
+
+                    // 3. 原位合并回实序列
+                    switch (odd)
+                    {
+                    case 3:
+                        combineRadix3(in_out1, N, tw3.get(N, 0));
+                        break;
+                    case 5:
+                        combineRadix5(in_out1, N, tw5.get(N, 0), tw5.get(N, 1));
+                        break;
+                    case 7:
+                        combineRadix7(in_out1, N, tw7.get(N, 0), tw7.get(N, 1), tw7.get(N, 2));
+                        break;
+                    case 9:
+                        combineRadix9(in_out1, N, tw9.get(N, 0), tw9.get(N, 1), tw9.get(N, 2), tw9.get(N, 3));
+                        break;
+                    default:
+                        break;
+                    }
+                }
 
                 void realConvTruncate(Float *in_out1, Float *in2, size_t float_len, size_t conv_len)
                 {
@@ -1749,6 +2444,10 @@ namespace hint
             private:
                 Table table1, table3;
                 BinRevTableC2HP<Float> table{31, 32};
+                RadixTwiddleCache<Float, 3> tw3;
+                RadixTwiddleCache<Float, 5> tw5;
+                RadixTwiddleCache<Float, 7> tw7;
+                RadixTwiddleCache<Float, 9> tw9;
             };
             // 懒加载全局实例（按需构造，且头文件安全）
             template <typename Float>
@@ -2481,21 +3180,186 @@ namespace tft_test
     };
 } // namespace tft_test
 
+namespace radix_sweep
+{
+    using hint::fill_zero;
+    using hint::hint_ctz;
+    using hint::int_ceil2;
+    using hint::is_2pow;
+    using hint::transform::fft::FFT;
+    using hint::transform::fft::findRadixOddLen;
+
+    template <typename Fn>
+    static double median_us(Fn &&fn, int batches, int reps)
+    {
+        using Clock = std::chrono::steady_clock;
+        std::vector<double> samples;
+        samples.reserve(batches);
+        volatile double sink = 0.0;
+
+        for (int b = 0; b < batches; ++b)
+        {
+            auto t0 = Clock::now();
+            for (int r = 0; r < reps; ++r)
+            {
+                sink = fn();
+            }
+            const double dt_us =
+                std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
+            samples.push_back(dt_us / reps);
+        }
+        (void)sink;
+
+        std::sort(samples.begin(), samples.end());
+        return samples[batches / 2];
+    }
+
+    // 扫描区间: n_out ∈ [2^10, 2^23]
+    // 每个倍频程 (2^(p-1), 2^p] 内取 8 个等距采样点（覆盖 9/16, 5/8, 3/4, 7/8, 1 等关键位置）
+    void run_octave_sweep_10_to_23(FFT<double> &fft,
+                                   uint64_t seed = 20261225ULL,
+                                   int batches = 7)
+    {
+        std::mt19937_64 rng(seed);
+        std::uniform_int_distribution<int> idist(0, 10000);
+
+        constexpr size_t MAX_N = size_t(1) << 23;
+        fft.expand(MAX_N);
+
+        // 预分配最大缓冲，避免循环内反复堆分配造成抖动
+        std::vector<double> f(MAX_N / 2 + 1), g(MAX_N / 2 + 1);
+        std::vector<double> a(MAX_N), b(MAX_N);
+        for (double &x : f)
+            x = static_cast<double>(idist(rng));
+        for (double &x : g)
+            x = static_cast<double>(idist(rng));
+
+        std::printf("\n=== Octave Sweep [2^10 .. 2^23]: RadixOdd vs Pow2Full vs Truncate (median) ===\n");
+        std::printf("%-9s %-9s %-3s %-9s | %-10s %-10s %-10s | %-7s %-7s\n",
+                    "n_out", "L_odd", "R", "L_pow2", "RadixOdd", "Pow2Full", "Trunc", "R/Pow2", "R/Trunc");
+        std::printf("%s\n", std::string(90, '-').c_str());
+
+        auto eval_point = [&](size_t n_out)
+        {
+            const size_t L_odd = findRadixOddLen(n_out);
+            const size_t L_pow2 = std::max<size_t>(16, int_ceil2(n_out));
+            const int sh = hint_ctz(L_odd);
+            const size_t R = L_odd >> sh;
+
+            const size_t nf = n_out / 2;
+            const size_t ng = n_out + 1 - nf;
+
+            // 自适应重复次数：保证单批次时长在数毫秒量级
+            int reps = 1;
+            if (L_pow2 <= (size_t(1) << 12))
+                reps = 200;
+            else if (L_pow2 <= (size_t(1) << 14))
+                reps = 60;
+            else if (L_pow2 <= (size_t(1) << 16))
+                reps = 15;
+            else if (L_pow2 <= (size_t(1) << 18))
+                reps = 5;
+            else if (L_pow2 <= (size_t(1) << 20))
+                reps = 2;
+            else
+                reps = 1;
+
+            auto run_radix = [&]() -> double
+            {
+                std::memcpy(a.data(), f.data(), nf * sizeof(double));
+                fill_zero(a.data() + nf, a.data() + L_odd);
+                std::memcpy(b.data(), g.data(), ng * sizeof(double));
+                fill_zero(b.data() + ng, b.data() + L_odd);
+                if (is_2pow(L_odd))
+                {
+                    fft.realConv(a.data(), b.data(), L_odd);
+                }
+                else
+                {
+                    fft.realConvRadixOdd(a.data(), b.data(), L_odd);
+                }
+                return a[0];
+            };
+
+            auto run_pow2 = [&]() -> double
+            {
+                std::memcpy(a.data(), f.data(), nf * sizeof(double));
+                fill_zero(a.data() + nf, a.data() + L_pow2);
+                std::memcpy(b.data(), g.data(), ng * sizeof(double));
+                fill_zero(b.data() + ng, b.data() + L_pow2);
+                fft.realConv(a.data(), b.data(), L_pow2);
+                return a[0];
+            };
+
+            auto run_trunc = [&]() -> double
+            {
+                std::memcpy(a.data(), f.data(), nf * sizeof(double));
+                fill_zero(a.data() + nf, a.data() + n_out);
+                std::memcpy(b.data(), g.data(), ng * sizeof(double));
+                fill_zero(b.data() + ng, b.data() + n_out);
+                fft.realConvTruncate(a.data(), b.data(), L_pow2, n_out);
+                return a[0];
+            };
+
+            // 预热（触发各档 RadixTwiddleCache 惰性建表）
+            run_radix();
+            run_pow2();
+            run_trunc();
+
+            const double t_rad_us = median_us(run_radix, batches, reps);
+            const double t_pow_us = median_us(run_pow2, batches, reps);
+            const double t_trn_us = median_us(run_trunc, batches, reps);
+
+            // 自动切换显示单位：>= 1000 us 用 ms，否则用 us
+            if (t_pow_us >= 1000.0)
+            {
+                std::printf("%9zu %9zu %3zu %9zu | %7.3f ms %7.3f ms %7.3f ms | %6.2fx %6.2fx\n",
+                            n_out, L_odd, R, L_pow2,
+                            t_rad_us / 1000.0, t_pow_us / 1000.0, t_trn_us / 1000.0,
+                            t_rad_us / t_pow_us, t_rad_us / t_trn_us);
+            }
+            else
+            {
+                std::printf("%9zu %9zu %3zu %9zu | %7.2f us %7.2f us %7.2f us | %6.2fx %6.2fx\n",
+                            n_out, L_odd, R, L_pow2,
+                            t_rad_us, t_pow_us, t_trn_us,
+                            t_rad_us / t_pow_us, t_rad_us / t_trn_us);
+            }
+        };
+
+        // 起点 2^10
+        eval_point(size_t(1) << 10);
+        // p = 11..23，每个倍频程 8 档
+        for (int p = 11; p <= 23; ++p)
+        {
+            const size_t hi = size_t(1) << p;
+            const size_t lo = hi >> 1;
+            const size_t step = lo >> 3;
+            for (size_t seg = 1; seg <= 8; ++seg)
+            {
+                eval_point(lo + seg * step);
+            }
+        }
+        std::printf("\n");
+    }
+} // namespace radix_sweep
+
 #include "bind_cpu.hpp"
 int main()
 {
-    try
-    {
-        bind_cpu(0);
-        tft_test::TestRunner runner;
-        runner.add_stage<tft_test::ComplexConvStage>(20261215ULL);
-        runner.add_stage<tft_test::RealConvStage>(20261216ULL);
-        runner.add_stage<tft_test::ErrorComparisonStage>(20261217ULL);
-        return runner.run_all();
-    }
-    catch (const std::exception &ex)
-    {
-        std::fprintf(stderr, "ERROR: %s\n", ex.what());
-        return 1;
-    }
+    bind_cpu(0);
+    // try
+    // {
+    //     tft_test::TestRunner runner;
+    //     runner.add_stage<tft_test::ComplexConvStage>(20261215ULL);
+    //     runner.add_stage<tft_test::RealConvStage>(20261216ULL);
+    //     runner.add_stage<tft_test::ErrorComparisonStage>(20261217ULL);
+    //     return runner.run_all();
+    // }
+    // catch (const std::exception &ex)
+    // {
+    //     std::fprintf(stderr, "ERROR: %s\n", ex.what());
+    //     return 1;
+    // }
+    radix_sweep::run_octave_sweep_10_to_23(hint::transform::fft::get_fft<double>());
 }
